@@ -95,7 +95,7 @@
     "test:lsp": "node tests/lsp-smoke.mjs && node tests/lsp-deep.mjs && node tests/lsp-nav.mjs && node tests/lsp-large.mjs && node tests/lsp-minimal.mjs",
     "test": "npm run test:unit && npm run test:lsp",
     "bench": "node tests/bench.mjs",
-    "package:bundled": "node tools/package-vsix.mjs"
+    "package:bundled": "npm run build && node tools/package-vsix.mjs"
   },
   "dependencies": {
     "vscode-languageclient": "^12.0.0"
