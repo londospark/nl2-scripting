@@ -25,6 +25,7 @@ jobs:
       - run: node tests/lsp-smoke.mjs
       - run: node tests/lsp-deep.mjs
       - run: node tests/lsp-nav.mjs
+      - run: node tests/lsp-types.mjs
       - run: node tests/lsp-large.mjs
       - run: node tests/lsp-minimal.mjs
 

@@ -29,9 +29,9 @@ public class MyScript extends Script {
     private float timer = 0.0f;
 
     public bool onInit() {
-        Coaster c = sim.getCoaster();
+        Coaster c = sim.getCoasterAt(0);
         Train t = c.getTrainAt(0);
-        obj = sim.getSceneObjectAt(0);
+        obj = sim.getSceneObjectForEntityId(0);
         obj.setTranslation(new Vector3f(0.0f, 1.0f, 0.0f));
         return true;
     }

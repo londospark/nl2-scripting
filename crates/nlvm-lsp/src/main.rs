@@ -3,6 +3,7 @@
 //! NoLimits 2 scripting language server.
 
 mod api;
+mod checker;
 mod docs;
 mod features;
 mod lexer;

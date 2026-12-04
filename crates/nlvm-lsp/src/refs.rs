@@ -4,14 +4,14 @@
 //! declaration it resolves to, not by its text. That makes shadowed locals and
 //! inherited members behave correctly.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use tower_lsp::lsp_types::*;
 
-use crate::api::{ApiIndex, ClassCtx};
+use crate::api::{ApiIndex, ClassCtx, ClassInfo};
 use crate::features::DocState;
-use crate::lexer::{is_keyword, token_at, TokenKind};
+use crate::lexer::{is_keyword, matching_close, token_at, Token, TokenKind};
 use crate::parser::parse_script;
 use crate::resolve::{expression_before_dot, lookup_symbol, Origin};
 use crate::textutil::{range, LineIndex};
@@ -27,6 +27,7 @@ pub enum Target {
         fqn: String,
         name: String,
         kind: String,
+        key: String,
     },
     Class {
         fqn: String,
@@ -83,6 +84,8 @@ pub fn resolve_token(index: &ApiIndex, doc: &DocState, uri: &Url, idx: usize) ->
         }
     }
 
+    let argc = argument_count(tokens, idx + 1);
+
     if idx > 0 && tokens[idx - 1].text == "." {
         let base = expression_before_dot(
             index,
@@ -94,11 +97,12 @@ pub fn resolve_token(index: &ApiIndex, doc: &DocState, uri: &Url, idx: usize) ->
             token.start,
         )?;
         if let Some(cls) = &base.ty.cls {
-            if let Some((declaring, member)) = index.find_member(cls, &token.text) {
+            if let Some((declaring, member)) = find_member_arity(index, cls, &token.text, argc) {
                 return Some(Target::Member {
-                    fqn: declaring.fqn,
-                    name: member.name,
-                    kind: member.kind,
+                    fqn: declaring.fqn.clone(),
+                    name: member.name.clone(),
+                    kind: member.kind.clone(),
+                    key: index.method_key(&declaring, &member),
                 });
             }
         }
@@ -122,10 +126,25 @@ pub fn resolve_token(index: &ApiIndex, doc: &DocState, uri: &Url, idx: usize) ->
             }
             Origin::Super | Origin::Field | Origin::Class => {
                 if let Some((declaring, member)) = &sym.member {
+                    if member.is_method() {
+                        if let Some(current) = &doc.cls {
+                            if let Some((declaring, member)) =
+                                find_member_arity(index, current, &token.text, argc)
+                            {
+                                return Some(Target::Member {
+                                    fqn: declaring.fqn.clone(),
+                                    name: member.name.clone(),
+                                    kind: member.kind.clone(),
+                                    key: index.method_key(&declaring, &member),
+                                });
+                            }
+                        }
+                    }
                     return Some(Target::Member {
                         fqn: declaring.fqn.clone(),
                         name: member.name.clone(),
                         kind: member.kind.clone(),
+                        key: index.method_key(declaring, member),
                     });
                 }
                 if let Some(cls) = &sym.ty.cls {
@@ -169,7 +188,9 @@ fn declaration_location(
                 },
             })
         }
-        Target::Member { fqn, name, kind } => {
+        Target::Member {
+            fqn, name, kind, ..
+        } => {
             let cls = index.by_fqn(fqn)?;
             let member = cls
                 .fields
@@ -294,6 +315,69 @@ pub fn prepare_rename(
     Some(PrepareRenameResponse::Range(range))
 }
 
+fn ancestors(index: &ApiIndex, cls: &ClassInfo) -> Vec<ClassInfo> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut stack = Vec::new();
+    if let Some(p) = &cls.extends {
+        stack.push(p.clone());
+    }
+    stack.extend(cls.implements.clone());
+    while let Some(fqn) = stack.pop() {
+        if !seen.insert(fqn.clone()) {
+            continue;
+        }
+        if let Some(c) = index
+            .by_fqn(&fqn)
+            .cloned()
+            .or_else(|| index.find_by_name(&fqn, &[]))
+        {
+            if let Some(p) = &c.extends {
+                stack.push(p.clone());
+            }
+            stack.extend(c.implements.clone());
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A method plus every override/implementation of the same signature.
+fn related_method_targets(index: &ApiIndex, fqn: &str, name: &str) -> Vec<Target> {
+    let cls = match index.by_fqn(fqn) {
+        Some(c) => c.clone(),
+        None => return Vec::new(),
+    };
+    let member = match cls.methods.iter().find(|m| m.name == name) {
+        Some(m) => m.clone(),
+        None => return Vec::new(),
+    };
+    let key = index.method_key(&cls, &member);
+
+    let mut classes = vec![cls.clone()];
+    classes.extend(ancestors(index, &cls));
+    classes.extend(crate::navigation::subtypes_of(index, fqn));
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for c in classes {
+        if c.uri.is_none() || !seen.insert(c.fqn.clone()) {
+            continue;
+        }
+        for m in &c.methods {
+            if index.method_key(&c, m) == key {
+                out.push(Target::Member {
+                    fqn: c.fqn.clone(),
+                    name: m.name.clone(),
+                    kind: m.kind.clone(),
+                    key: key.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
 pub fn rename(
     index: &ApiIndex,
     texts: &HashMap<Url, String>,
@@ -310,7 +394,32 @@ pub fn rename(
         return None;
     }
 
-    let locations = find_references(index, texts, &target, true);
+    let mut targets = vec![target.clone()];
+    if let Target::Member {
+        fqn, name, kind, ..
+    } = &target
+    {
+        if kind == "method" {
+            let related = related_method_targets(index, fqn, name);
+            if !related.is_empty() {
+                targets = related;
+            }
+        }
+    }
+
+    let mut locations = Vec::new();
+    for t in &targets {
+        locations.extend(find_references(index, texts, t, true));
+    }
+    locations.sort_by(|a, b| {
+        a.uri
+            .as_str()
+            .cmp(b.uri.as_str())
+            .then(a.range.start.line.cmp(&b.range.start.line))
+            .then(a.range.start.character.cmp(&b.range.start.character))
+    });
+    locations.dedup_by(|a, b| a.uri == b.uri && a.range == b.range);
+
     let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
     for loc in locations {
         changes.entry(loc.uri).or_default().push(TextEdit {
@@ -408,7 +517,9 @@ pub fn document_highlights(
 fn declaration_at(index: &ApiIndex, doc: &DocState, target: &Target, start: usize) -> bool {
     match target {
         Target::Local { decl_start, .. } => *decl_start == start,
-        Target::Member { fqn, name, kind } => {
+        Target::Member {
+            fqn, name, kind, ..
+        } => {
             let cls = match index.by_fqn(fqn) {
                 Some(c) => c,
                 None => return false,
@@ -430,4 +541,51 @@ fn declaration_at(index: &ApiIndex, doc: &DocState, target: &Target, start: usiz
             .map(|pos| doc.lines.position(&doc.text, start) == pos)
             .unwrap_or(false),
     }
+}
+
+fn argument_count(tokens: &[Token], open: usize) -> Option<usize> {
+    if tokens.get(open).map(|t| t.text.as_str()) != Some("(") {
+        return None;
+    }
+    let close = matching_close(tokens, open, "(", ")")?;
+    let mut depth = 0i32;
+    let mut commas = 0usize;
+    let mut any = false;
+    for t in &tokens[open + 1..close] {
+        match t.text.as_str() {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => depth -= 1,
+            "," if depth == 0 => commas += 1,
+            _ => {}
+        }
+        if t.text != "," {
+            any = true;
+        }
+    }
+    Some(if any { commas + 1 } else { 0 })
+}
+
+fn find_member_arity(
+    index: &ApiIndex,
+    cls: &ClassInfo,
+    name: &str,
+    argc: Option<usize>,
+) -> Option<(ClassInfo, crate::api::MemberInfo)> {
+    let candidates: Vec<(ClassInfo, crate::api::MemberInfo)> = index
+        .all_members(cls)
+        .into_iter()
+        .filter(|(_, m)| m.name == name)
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    if let Some(argc) = argc {
+        if let Some(hit) = candidates
+            .iter()
+            .find(|(_, m)| m.is_method() && m.params.len() == argc)
+        {
+            return Some(hit.clone());
+        }
+    }
+    candidates.into_iter().next()
 }

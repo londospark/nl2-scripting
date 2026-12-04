@@ -273,6 +273,26 @@ impl ApiIndex {
     }
 
     /// True if `child` is `ancestor_fqn`, extends it, or implements it.
+    /// A signature key resolving parameter types in the class's context.
+    pub fn method_key(&self, cls: &ClassInfo, m: &MemberInfo) -> String {
+        let ctx = ClassCtx::of(Some(cls));
+        let types = m
+            .params
+            .iter()
+            .map(|p| {
+                let ty = self.resolve_type(&p.ty, &ctx);
+                let base = ty
+                    .cls
+                    .as_ref()
+                    .map(|c| c.name.clone())
+                    .unwrap_or_else(|| ty.raw.clone());
+                format!("{}{}", base, "[]".repeat(ty.array_dims))
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("{}({})", m.name, types)
+    }
+
     pub fn is_subtype_of(&self, child: &ClassInfo, ancestor_fqn: &str) -> bool {
         let mut seen = HashSet::new();
         let mut stack = vec![child.clone()];

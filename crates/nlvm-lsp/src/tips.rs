@@ -121,6 +121,31 @@ fn modifier_token_before(tokens: &[Token], name_start: usize, modifier: &str) ->
     None
 }
 
+/// True when the diagnostic line (or the line above) carries
+/// `nl2: ignore` / `nl2-ignore`.
+pub fn suppressed(doc: &DocState, diag: &Diagnostic) -> bool {
+    let code = match &diag.code {
+        Some(NumberOrString::String(c)) => c.as_str(),
+        _ => "",
+    };
+    let line = diag.range.start.line as usize;
+    for candidate in [line.saturating_sub(1), line] {
+        if let Some(text) = doc.text.lines().nth(candidate) {
+            if let Some(pos) = text.find("nl2: ignore").or_else(|| text.find("nl2-ignore")) {
+                let tail = &text[pos..];
+                if tail.contains("nlvm-") {
+                    if tail.contains(code) {
+                        return true;
+                    }
+                } else {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 pub fn additional(index: &ApiIndex, doc: &DocState) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     language_rules(doc, &mut out);
@@ -331,12 +356,12 @@ fn performance_rules(index: &ApiIndex, doc: &DocState, out: &mut Vec<Diagnostic>
         if i > 0 && tokens[i - 1].text == "else" {
             continue;
         }
-        let len = if_chain_len(tokens, i);
+        let (len, end_token) = if_chain(tokens, i);
         if len >= 3 {
             out.push(hint(
                 doc,
                 token.start,
-                token.end,
+                tokens[end_token].end,
                 CODE_SWITCH,
                 "Prefer a switch over three or more if/else-if branches; it is faster.",
             ));
@@ -434,9 +459,10 @@ fn performance_rules(index: &ApiIndex, doc: &DocState, out: &mut Vec<Diagnostic>
     }
 }
 
-fn if_chain_len(tokens: &[Token], if_idx: usize) -> usize {
+fn if_chain(tokens: &[Token], if_idx: usize) -> (usize, usize) {
     let mut count = 0;
     let mut current = Some(if_idx);
+    let mut end = if_idx;
     while let Some(idx) = current {
         count += 1;
         let open = match tokens[idx..].iter().position(|t| t.text == "(") {
@@ -471,15 +497,25 @@ fn if_chain_len(tokens: &[Token], if_idx: usize) -> usize {
             Some(i) if i < tokens.len() => i,
             _ => break,
         };
-        if tokens[after].text == "else"
-            && tokens.get(after + 1).map(|t| t.text.as_str()) == Some("if")
-        {
-            current = Some(after + 1);
-        } else {
-            break;
+        if tokens[after].text == "else" {
+            match tokens.get(after + 1).map(|t| t.text.as_str()) {
+                Some("if") => {
+                    current = Some(after + 1);
+                    end = after.saturating_sub(1);
+                    continue;
+                }
+                Some("{") => {
+                    count += 1;
+                    end = matching_close(tokens, after + 1, "{", "}").unwrap_or(after + 1);
+                    break;
+                }
+                _ => break,
+            }
         }
+        end = after.saturating_sub(1);
+        break;
     }
-    count
+    (count, end)
 }
 
 /// Byte ranges of `for`/`while` bodies.

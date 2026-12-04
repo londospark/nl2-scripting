@@ -20,9 +20,9 @@ public class MyScript extends Script {
     private SceneObject obj;
 
     public bool onInit() {
-        Coaster c = sim.getCoaster();
+        Coaster c = sim.getCoasterAt(0);
         Train t = c.getTrainAt(0);
-        obj = sim.getSceneObjectAt(0);
+        obj = sim.getSceneObjectForEntityId(0);
         obj.
         boolean flag = true;
         return true;
@@ -68,15 +68,15 @@ try {
   );
   check("Simulator completion (getCoaster)", simLabels.includes("getCoaster"));
 
-  const chained = source.replace("obj.\n", "sim.getCoaster().\n");
+  const chained = source.replace("obj.\n", "sim.getCoasterAt(0).\n");
   client.notify("textDocument/didChange", {
     textDocument: { uri, version: 2 },
     contentChanges: [{ text: chained }],
   });
-  const chainPos = positionOf(chained, "sim.getCoaster().");
+  const chainPos = positionOf(chained, "sim.getCoasterAt(0).");
   const chainDot = {
     line: chainPos.line,
-    character: chainPos.character + "sim.getCoaster()".length + 1,
+    character: chainPos.character + "sim.getCoasterAt(0)".length + 1,
   };
   const chainLabels = itemLabels(
     await client.request("textDocument/completion", { textDocument: { uri }, position: chainDot }),

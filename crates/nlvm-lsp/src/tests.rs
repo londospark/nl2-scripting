@@ -385,7 +385,7 @@ fn resolve_class_name_is_static_ref() {
 #[test]
 fn chained_expression_type() {
     let index = api();
-    let src = script("    void f() { Train t = sim.getCoaster().getTrainAt(0); }");
+    let src = script("    void f() { Train t = sim.getCoasterAt(0).getTrainAt(0); }");
     let d = doc(&index, &src);
     let parsed = &d.parsed;
     let ctx = ClassCtx {
@@ -393,7 +393,7 @@ fn chained_expression_type() {
         imports: parsed.imports.clone(),
         current: d.cls.clone(),
     };
-    let expr = "sim.getCoaster().getTrainAt(0)";
+    let expr = "sim.getCoasterAt(0).getTrainAt(0)";
     let start = offset_of(&src, expr);
     let tokens = &parsed.tokens;
     let end = tokens
@@ -508,9 +508,9 @@ const SAMPLE_BODY: &str = r#"    private int counter = 0;
     private SceneObject obj;
 
     public bool onInit() {
-        Coaster c = sim.getCoaster();
+        Coaster c = sim.getCoasterAt(0);
         Train t = c.getTrainAt(0);
-        obj = sim.getSceneObjectAt(0);
+        obj = sim.getSceneObjectForEntityId(0);
         obj.
         boolean flag = true;
         return true;
@@ -1013,7 +1013,7 @@ fn rename_local_and_field() {
 
 #[test]
 fn rename_rejects_api_and_invalid_names() {
-    let src = "package p;\nimport com.nolimitscoaster.*;\nclass A extends Script { void f() { sim.getCoaster(); } }\n";
+    let src = "package p;\nimport com.nolimitscoaster.*;\nclass A extends Script { void f() { sim.getCoasterAt(0); } }\n";
     let (index, texts, uris) = workspace(&[("A.nlvm", src)], "rename-api");
     let d = refs::build_state(&index, &uris[0], src);
 
@@ -1300,7 +1300,7 @@ fn implementation_of_interface_and_subclass() {
 
 #[test]
 fn type_definition_of_local_and_field() {
-    let src = "package p;\nimport com.nolimitscoaster.*;\nclass A {\n  private SceneObject obj;\n  void f() { Coaster c = sim.getCoaster(); obj = null; }\n}\n";
+    let src = "package p;\nimport com.nolimitscoaster.*;\nclass A {\n  private SceneObject obj;\n  void f() { Coaster c = sim.getCoasterAt(0); obj = null; }\n}\n";
     let (index, _texts, uris) = workspace(&[("A.nlvm", src)], "typedef");
     let d = refs::build_state(&index, &uris[0], src);
 
@@ -1712,4 +1712,546 @@ fn random_inputs_never_panic() {
         let _ = navigation::goto_implementation(&index, &d, &uri, 0);
         let _ = navigation::goto_type_definition(&index, &d, &uri, 0);
     }
+}
+
+/* ------------------------------------------------------- type checker */
+
+fn checker_codes(src: &str, tag: &str) -> Vec<String> {
+    let (index, _texts, uris) = workspace(&[("A.nlvm", src)], tag);
+    let d = refs::build_state(&index, &uris[0], src);
+    features::diagnostics(&index, &d)
+        .into_iter()
+        .filter_map(|d| match &d.code {
+            Some(tower_lsp::lsp_types::NumberOrString::String(c)) => Some(c.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_code(src: impl AsRef<str>, tag: &str, code: &str) {
+    let got = checker_codes(src.as_ref(), tag);
+    assert!(
+        got.contains(&code.to_string()),
+        "expected {code}, got {got:?}"
+    );
+}
+
+fn assert_no_code(src: impl AsRef<str>, tag: &str, code: &str) {
+    let got = checker_codes(src.as_ref(), tag);
+    assert!(
+        !got.contains(&code.to_string()),
+        "unexpected {code}, got {got:?}"
+    );
+}
+
+#[test]
+fn typechecker_accepts_valid_api_script() {
+    let src = script(
+        r#"    private int counter = 0;
+    private SceneObject obj;
+    public bool onInit() {
+        Coaster c = sim.getCoasterAt(0);
+        Train t = c.getTrainAt(0);
+        obj = sim.getSceneObjectForEntityId(0);
+        obj.setTranslation(new Vector3f(0.0f, 1.0f, 2.0f));
+        float[] values = new float[3];
+        values[0] = 1.0f;
+        String s = "hello" + counter;
+        if (counter > 0 && t != null) { counter++; }
+        return true;
+    }"#,
+    );
+    let got = checker_codes(&src, "tc-valid");
+    for code in [
+        crate::checker::CODE_TYPE,
+        crate::checker::CODE_CALL,
+        crate::checker::CODE_UNDEFINED,
+        crate::checker::CODE_RETURN,
+        crate::checker::CODE_ACCESS,
+        crate::checker::CODE_DUPLICATE,
+        crate::checker::CODE_INTERFACE,
+        crate::checker::CODE_CONDITION,
+    ] {
+        assert!(
+            !got.contains(&code.to_string()),
+            "unexpected {code}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn typechecker_undefined_variable_and_member() {
+    assert_code(
+        script("void f() { missing = 1; }"),
+        "tc-undef",
+        crate::checker::CODE_UNDEFINED,
+    );
+    assert_code(
+        script("void f() { SceneObject o = null; o.nope(); }"),
+        "tc-member",
+        crate::checker::CODE_UNDEFINED,
+    );
+    assert_code(
+        script("void f() { nope(); }"),
+        "tc-method",
+        crate::checker::CODE_UNDEFINED,
+    );
+}
+
+#[test]
+fn typechecker_call_arity_and_types() {
+    assert_code(
+        script("void f() { sim.getCoaster(1); }"),
+        "tc-arity",
+        crate::checker::CODE_CALL,
+    );
+    assert_code(
+        script("void f() { Coaster c = sim.getCoasterAt(0); c.getTrainAt(\"x\"); }"),
+        "tc-argtype",
+        crate::checker::CODE_CALL,
+    );
+    assert_no_code(
+        script("void f() { Coaster c = sim.getCoasterAt(0); c.getTrainAt(1); }"),
+        "tc-argok",
+        crate::checker::CODE_CALL,
+    );
+}
+
+#[test]
+fn typechecker_assignment_and_numeric_rules() {
+    assert_code(
+        script("void f() { int x = \"s\"; }"),
+        "tc-assign",
+        crate::checker::CODE_TYPE,
+    );
+    assert_code(
+        script("void f() { int x = 1.5f; }"),
+        "tc-narrow",
+        crate::checker::CODE_TYPE,
+    );
+    assert_no_code(
+        script("void f() { float x = 1; double d = x; }"),
+        "tc-widen",
+        crate::checker::CODE_TYPE,
+    );
+    assert_no_code(
+        script("void f() { Coaster c = null; }"),
+        "tc-null",
+        crate::checker::CODE_TYPE,
+    );
+}
+
+#[test]
+fn typechecker_returns() {
+    let src = "package p;\nclass A { int f() { } }";
+    assert_code(src, "tc-missing-return", crate::checker::CODE_RETURN);
+    let src = "package p;\nclass A { int f() { return \"x\"; } }";
+    assert_code(src, "tc-bad-return", crate::checker::CODE_RETURN);
+    let src = "package p;\nclass A { void f() { return 1; } }";
+    assert_code(src, "tc-void-return", crate::checker::CODE_RETURN);
+    let src = "package p;\nclass A { int f() { if (true) { return 1; } return 2; } }";
+    assert_no_code(src, "tc-return-ok", crate::checker::CODE_RETURN);
+}
+
+#[test]
+fn typechecker_conditions_and_operators() {
+    assert_code(
+        script("void f() { if (1) { } }"),
+        "tc-cond",
+        crate::checker::CODE_CONDITION,
+    );
+    assert_code(
+        script("void f() { bool b = 1 && true; }"),
+        "tc-logical",
+        crate::checker::CODE_TYPE,
+    );
+    assert_no_code(
+        script("void f() { bool b = true && false; }"),
+        "tc-logical-ok",
+        crate::checker::CODE_TYPE,
+    );
+    assert_code(
+        script("void f() { int x = 1 + true; }"),
+        "tc-plus",
+        crate::checker::CODE_TYPE,
+    );
+    assert_no_code(
+        script("void f() { String s = \"a\" + 1; }"),
+        "tc-concat",
+        crate::checker::CODE_TYPE,
+    );
+}
+
+#[test]
+fn typechecker_unknown_type_and_duplicates() {
+    assert_code(
+        "package p;\nclass A { Missing x; }",
+        "tc-unknown-type",
+        crate::checker::CODE_TYPE,
+    );
+    assert_code(
+        "package p;\nclass A { int x; int x; }",
+        "tc-dup-field",
+        crate::checker::CODE_DUPLICATE,
+    );
+    assert_code(
+        "package p;\nclass A { void f() { } void f() { } }",
+        "tc-dup-method",
+        crate::checker::CODE_DUPLICATE,
+    );
+}
+
+#[test]
+fn typechecker_access_rules() {
+    let a = "package p;\npublic class A { private int secret; public int open; }\n";
+    let b = "package p;\npublic class B { void f(A a) { int x = a.secret; } }\n";
+    let c = "package p;\npublic class C extends A { void f(A a) { int x = a.open; } }\n";
+    let (index, _t, uris) = workspace(&[("A.nlvm", a), ("B.nlvm", b), ("C.nlvm", c)], "tc-access");
+    let db = refs::build_state(&index, &uris[1], b);
+    assert!(codes(&features::diagnostics(&index, &db))
+        .contains(&crate::checker::CODE_ACCESS.to_string()));
+    let dc = refs::build_state(&index, &uris[2], c);
+    assert!(!codes(&features::diagnostics(&index, &dc))
+        .contains(&crate::checker::CODE_ACCESS.to_string()));
+}
+
+#[test]
+fn typechecker_abstract_final_and_interfaces() {
+    let src = "package p;\nimport com.nolimitscoaster.*;\nclass A { void f() { FrameListener l = new FrameListener(); } }";
+    assert_code(src, "tc-abstract", crate::checker::CODE_ABSTRACT);
+
+    let src = "package p;\nclass Base { void f() { } }\nclass Derived extends Base { }";
+    // Two top-level classes are separately diagnosed; final override needs a
+    // single-file class hierarchy, so use a final method in the same class.
+    let _ = src;
+
+    let src = "package p;\nimport com.nolimitscoaster.*;\nclass A implements FrameListener { }";
+    assert_code(src, "tc-interface", crate::checker::CODE_INTERFACE);
+
+    let src = "package p;\nimport com.nolimitscoaster.*;\nclass A implements FrameListener { public void onNextFrame() { } }";
+    assert_no_code(src, "tc-interface-ok", crate::checker::CODE_INTERFACE);
+}
+
+#[test]
+fn typechecker_arrays_and_static() {
+    assert_code(
+        script("void f() { int x = 1; int y = x[0]; }"),
+        "tc-index",
+        crate::checker::CODE_TYPE,
+    );
+    assert_no_code(
+        script("void f() { int[] xs = new int[2]; int y = xs[0]; }"),
+        "tc-index-ok",
+        crate::checker::CODE_TYPE,
+    );
+    assert_code(
+        script("private int counter; static void f() { this.counter = 1; }"),
+        "tc-static-this",
+        crate::checker::CODE_ACCESS,
+    );
+    assert_code(
+        script("private int counter; static void f() { counter = 1; }"),
+        "tc-static-field",
+        crate::checker::CODE_ACCESS,
+    );
+}
+
+#[test]
+fn typechecker_break_outside_loop() {
+    let src = "package p;\nclass A { void f() { break; } }";
+    assert_code(src, "tc-break", crate::checker::CODE_CONDITION);
+}
+
+#[test]
+fn typechecker_overloads() {
+    let src = "package p;\nclass A {\n  void f(int a) { }\n  void f(float a) { }\n  void f(String a) { }\n  void g() { f(1); f(1.0f); f(\"x\"); }\n}";
+    let got = checker_codes(src, "tc-overload");
+    assert!(
+        !got.contains(&crate::checker::CODE_CALL.to_string()),
+        "{got:?}"
+    );
+    let src = "package p;\nclass A {\n  void f(int a) { }\n  void g() { f(\"x\"); }\n}";
+    assert_code(src, "tc-overload-bad", crate::checker::CODE_CALL);
+}
+
+/* ------------------------------------------------- override-aware rename */
+
+#[test]
+fn rename_groups_overrides_and_calls() {
+    let base = "package p;\npublic class Base {\n  public void ping() { }\n  public void ping(int x) { }\n}\n";
+    let derived = "package p;\npublic class Derived extends Base {\n  public void ping() { }\n}\n";
+    let caller = "package p;\npublic class Caller {\n  void f(Base b, Derived d) { b.ping(); d.ping(); b.ping(1); }\n}\n";
+    let (index, texts, uris) = workspace(
+        &[
+            ("Base.nlvm", base),
+            ("Derived.nlvm", derived),
+            ("Caller.nlvm", caller),
+        ],
+        "rename-overrides",
+    );
+    let d = refs::build_state(&index, &uris[0], base);
+    let offset = offset_of(base, "ping()") + 1;
+    let edit = refs::rename(&index, &texts, &d, &uris[0], offset, "pong").expect("rename");
+    let changes = edit.changes.unwrap();
+    let base_edits = changes.get(&uris[0]).cloned().unwrap_or_default();
+    let derived_edits = changes.get(&uris[1]).cloned().unwrap_or_default();
+    let caller_edits = changes.get(&uris[2]).cloned().unwrap_or_default();
+    assert_eq!(base_edits.len(), 1, "only the no-arg declaration in Base");
+    assert_eq!(derived_edits.len(), 1, "the override in Derived");
+    assert_eq!(caller_edits.len(), 2, "the two no-arg calls");
+    assert!(base_edits.iter().all(|e| e.new_text == "pong"));
+    assert!(caller_edits.iter().all(|e| e.new_text == "pong"));
+}
+
+/* --------------------------------------------------------- new fixes */
+
+#[test]
+fn fix_convert_if_chain_to_switch() {
+    let src = "package p;\nclass A {\n  void f(int i) {\n    int x = 0;\n    if (i == 0) { x = 1; } else if (i == 1) { x = 2; } else { x = 3; }\n  }\n}\n";
+    let (index, texts, uris) = workspace(&[("A.nlvm", src)], "fix-switch");
+    let d = refs::build_state(&index, &uris[0], src);
+    let diags = features::diagnostics(&index, &d);
+    assert!(
+        codes(&diags).contains(&tips::CODE_SWITCH.to_string()),
+        "{:?}",
+        codes(&diags)
+    );
+    let actions = features::code_actions(
+        &index,
+        &d,
+        &uris[0],
+        &action_params(&uris[0], diags),
+        &texts,
+    );
+    let edit = action_edit(&actions, "Convert to switch").expect("switch fix");
+    assert!(edit.new_text.contains("switch (i)"), "{}", edit.new_text);
+    assert!(edit.new_text.contains("case 0:"), "{}", edit.new_text);
+    assert!(edit.new_text.contains("case 1:"), "{}", edit.new_text);
+    assert!(edit.new_text.contains("default:"), "{}", edit.new_text);
+    assert!(edit.new_text.contains("break;"), "{}", edit.new_text);
+}
+
+#[test]
+fn fix_32bit_types_and_literals() {
+    let src =
+        "package p;\nclass A {\n  void f() {\n    double d = 1.0;\n    long l = 1L;\n  }\n}\n";
+    let (index, texts, uris) = workspace(&[("A.nlvm", src)], "fix-32");
+    let d = refs::build_state(&index, &uris[0], src);
+    let diags = features::diagnostics(&index, &d);
+    assert!(
+        codes(&diags)
+            .iter()
+            .filter(|c| *c == tips::CODE_32BIT)
+            .count()
+            >= 2
+    );
+    let actions = features::code_actions(
+        &index,
+        &d,
+        &uris[0],
+        &action_params(&uris[0], diags),
+        &texts,
+    );
+    let float_action = actions
+        .iter()
+        .find_map(|a| match a {
+            tower_lsp::lsp_types::CodeActionOrCommand::CodeAction(a)
+                if a.title.contains("float") =>
+            {
+                Some(a)
+            }
+            _ => None,
+        })
+        .expect("float fix");
+    let edits = float_action
+        .edit
+        .as_ref()
+        .and_then(|e| e.changes.as_ref())
+        .and_then(|c| c.get(&uris[0]))
+        .cloned()
+        .unwrap();
+    assert!(edits.iter().any(|e| e.new_text == "float"));
+    assert!(edits.iter().any(|e| e.new_text == "1.0f"));
+
+    let int_action = actions
+        .iter()
+        .find_map(|a| match a {
+            tower_lsp::lsp_types::CodeActionOrCommand::CodeAction(a)
+                if a.title.contains("Change to 'int'") =>
+            {
+                Some(a)
+            }
+            _ => None,
+        })
+        .expect("int fix");
+    let edits = int_action
+        .edit
+        .as_ref()
+        .and_then(|e| e.changes.as_ref())
+        .and_then(|c| c.get(&uris[0]))
+        .cloned()
+        .unwrap();
+    assert!(edits.iter().any(|e| e.new_text == "int"));
+    assert!(edits.iter().any(|e| e.new_text == "1"));
+}
+
+#[test]
+fn suppression_comment_and_action() {
+    let src = "package p;\nimport nlvm.math3d.*;\nclass A {\n  // nl2: ignore-next-line\n  void f() { for (int i = 0; i < 2; i++) { Vector3f v = new Vector3f(); } }\n}\n";
+    let (index, _texts, uris) = workspace(&[("A.nlvm", src)], "suppress");
+    let d = refs::build_state(&index, &uris[0], src);
+    let diags = features::diagnostics(&index, &d);
+    assert!(
+        !codes(&diags).contains(&tips::CODE_NEW_LOOP.to_string()),
+        "{:?}",
+        codes(&diags)
+    );
+
+    let src2 = "package p;\nimport nlvm.math3d.*;\nclass A {\n  void f() { for (int i = 0; i < 2; i++) { Vector3f v = new Vector3f(); } }\n}\n";
+    let (index2, texts2, uris2) = workspace(&[("A.nlvm", src2)], "suppress2");
+    let d2 = refs::build_state(&index2, &uris2[0], src2);
+    let diags2 = features::diagnostics(&index2, &d2);
+    let actions = features::code_actions(
+        &index2,
+        &d2,
+        &uris2[0],
+        &action_params(&uris2[0], diags2),
+        &texts2,
+    );
+    let edit = action_edit(&actions, "Suppress").expect("suppress action");
+    assert!(
+        edit.new_text.contains("nl2: ignore-next-line"),
+        "{}",
+        edit.new_text
+    );
+}
+
+#[test]
+fn typechecker_api_callbacks_and_interfaces() {
+    let src = script(
+        "public bool onInit() { return true; }\n    public void onNextFrame(float tick) { }",
+    );
+    for code in [
+        crate::checker::CODE_TYPE,
+        crate::checker::CODE_RETURN,
+        crate::checker::CODE_INTERFACE,
+        crate::checker::CODE_OVERRIDE,
+    ] {
+        assert_no_code(&src, "tc-callbacks", code);
+    }
+
+    let src = "package p;\nimport com.nolimitscoaster.*;\nclass A implements FrameListener { public void onNextFrame() { } }";
+    assert_no_code(src, "tc-frame-listener", crate::checker::CODE_INTERFACE);
+
+    let src = "package p;\nimport com.nolimitscoaster.*;\nclass A implements TrackTriggerListener {\n  public void onTrainEntering(TrackTrigger t, Train tr) { }\n  public void onTrainLeaving(TrackTrigger t, Train tr) { }\n}";
+    assert_no_code(src, "tc-trigger-listener", crate::checker::CODE_INTERFACE);
+}
+
+#[test]
+fn typechecker_constructors_and_ternary() {
+    assert_code(
+        script("void f() { Vector3f v = new Vector3f(1); }"),
+        "tc-ctor-arity",
+        crate::checker::CODE_CALL,
+    );
+    assert_no_code(
+        script("void f() { Vector3f v = new Vector3f(1, 2, 3); }"),
+        "tc-ctor-widen",
+        crate::checker::CODE_CALL,
+    );
+    assert_no_code(
+        script("void f() { int x = true ? 1 : 2; }"),
+        "tc-ternary",
+        crate::checker::CODE_TYPE,
+    );
+    assert_code(
+        script("void f() { int x = 1 ? 1 : 2; }"),
+        "tc-ternary-cond",
+        crate::checker::CODE_CONDITION,
+    );
+}
+
+#[test]
+fn typechecker_final_rules_across_files() {
+    let base = "package p;\npublic final class Base { public final void f() { } }\n";
+    let derived = "package p;\npublic class Derived extends Base { public void f() { } }\n";
+    let (index, _t, uris) = workspace(
+        &[("Base.nlvm", base), ("Derived.nlvm", derived)],
+        "tc-final",
+    );
+    let d = refs::build_state(&index, &uris[1], derived);
+    let got = codes(&features::diagnostics(&index, &d));
+    assert!(
+        got.iter()
+            .filter(|c| *c == crate::checker::CODE_OVERRIDE)
+            .count()
+            >= 2,
+        "{got:?}"
+    );
+}
+
+#[test]
+fn typechecker_arrays_of_classes_and_nulls() {
+    assert_no_code(
+        script(
+            "void f() { SceneObject[] objs = new SceneObject[2]; objs[0] = null; SceneObject o = objs[0]; }",
+        ),
+        "tc-class-array",
+        crate::checker::CODE_TYPE,
+    );
+    assert_code(
+        script("void f() { int[] xs = new SceneObject[2]; }"),
+        "tc-bad-array",
+        crate::checker::CODE_TYPE,
+    );
+}
+
+#[test]
+fn typechecker_static_method_calls_instance() {
+    assert_code(
+        script("private int n; static void f() { g(); } void g() { }"),
+        "tc-static-call",
+        crate::checker::CODE_ACCESS,
+    );
+}
+
+#[test]
+fn typechecker_field_initializer() {
+    assert_code(
+        script("private int x = missing;"),
+        "tc-field-init",
+        crate::checker::CODE_UNDEFINED,
+    );
+}
+
+#[test]
+fn typechecker_api_math_system_and_strings() {
+    let src = script(
+        r#"void f() {
+        double d = Math.sin(1.0);
+        float a = Math.abs(-1.0f);
+        System.out.println("hello");
+        String s = "x".concat("y");
+        int n = s.length();
+    }"#,
+    );
+    for code in [
+        crate::checker::CODE_TYPE,
+        crate::checker::CODE_CALL,
+        crate::checker::CODE_UNDEFINED,
+    ] {
+        assert_no_code(&src, "tc-api-libs", code);
+    }
+}
+
+#[test]
+fn typechecker_loop_and_switch_conditions() {
+    assert_no_code(
+        script("void f(int n) { for (int i = 0; i < n; i++) { } while (n > 0) { n--; } do { n++; } while (n < 0); }"),
+        "tc-loops",
+        crate::checker::CODE_CONDITION,
+    );
+    let src =
+        "package p;\nclass A { void f(int n) { switch (n) { case 0: break; default: break; } } }";
+    assert_no_code(src, "tc-switch", crate::checker::CODE_CONDITION);
 }

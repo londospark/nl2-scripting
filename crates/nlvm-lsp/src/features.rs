@@ -728,7 +728,9 @@ pub fn diagnostics(index: &ApiIndex, doc: &DocState) -> Vec<Diagnostic> {
             ..Default::default()
         });
     }
+    out.extend(crate::checker::check(index, doc));
     out.extend(crate::tips::additional(index, doc));
+    out.retain(|d| !crate::tips::suppressed(doc, d));
     out
 }
 
@@ -1268,12 +1270,32 @@ pub fn code_actions(
                     push_fix(&mut out, uri, diag, "Use Math.atan2".to_string(), edit);
                 }
             }
+            crate::tips::CODE_SWITCH => {
+                if let Some(edit) = switch_edit(doc, diag.range) {
+                    push_fix(&mut out, uri, diag, "Convert to switch".to_string(), edit);
+                }
+            }
+            crate::tips::CODE_32BIT => {
+                if let Some((edits, label)) = width_edits(doc, diag.range) {
+                    push_fix_edits(&mut out, uri, diag, label, edits);
+                }
+            }
             crate::tips::CODE_MULTI_CLASS => {
                 if let Some(action) = move_class_action(index, doc, uri, diag, texts) {
                     out.push(CodeActionOrCommand::CodeAction(action));
                 }
             }
             _ => {}
+        }
+
+        if crate::tips::is_tip_code(code) {
+            push_fix(
+                &mut out,
+                uri,
+                diag,
+                "Suppress this hint".to_string(),
+                suppress_edit(doc, diag),
+            );
         }
     }
 
@@ -1289,15 +1311,15 @@ fn insert_position(diag: &Diagnostic) -> Option<Position> {
     serde_json::from_value(value).ok()
 }
 
-fn push_fix(
+fn push_fix_edits(
     out: &mut Vec<CodeActionOrCommand>,
     uri: &Url,
     diag: &Diagnostic,
     title: String,
-    edit: TextEdit,
+    edits: Vec<TextEdit>,
 ) {
     let mut changes = HashMap::new();
-    changes.insert(uri.clone(), vec![edit]);
+    changes.insert(uri.clone(), edits);
     out.push(CodeActionOrCommand::CodeAction(CodeAction {
         title,
         kind: Some(CodeActionKind::QUICKFIX),
@@ -1307,9 +1329,229 @@ fn push_fix(
             document_changes: None,
             change_annotations: None,
         }),
-        is_preferred: Some(true),
+        is_preferred: Some(false),
         ..Default::default()
     }));
+}
+
+fn push_fix(
+    out: &mut Vec<CodeActionOrCommand>,
+    uri: &Url,
+    diag: &Diagnostic,
+    title: String,
+    edit: TextEdit,
+) {
+    push_fix_edits(out, uri, diag, title, vec![edit]);
+}
+
+fn suppress_edit(doc: &DocState, diag: &Diagnostic) -> TextEdit {
+    let offset = doc.lines.offset(&doc.text, diag.range.start);
+    let line_start = doc.text[..offset.min(doc.text.len())]
+        .rfind('\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let indent: String = doc.text[line_start..offset]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+    let pos = doc.lines.position(&doc.text, line_start);
+    TextEdit {
+        range: Range {
+            start: pos,
+            end: pos,
+        },
+        new_text: format!("{}// nl2: ignore-next-line\n", indent),
+    }
+}
+
+fn width_edits(doc: &DocState, diag_range: Range) -> Option<(Vec<TextEdit>, String)> {
+    let start = doc.lines.offset(&doc.text, diag_range.start);
+    let idx = token_at(&doc.parsed.tokens, start)?;
+    let token = &doc.parsed.tokens[idx];
+    let (new_type, is_double) = match token.text.as_str() {
+        "double" => ("float", true),
+        "long" => ("int", false),
+        _ => return None,
+    };
+    let mut edits = vec![TextEdit {
+        range: diag_range,
+        new_text: new_type.into(),
+    }];
+
+    let mut j = idx + 1;
+    let mut depth = 0i32;
+    while j < doc.parsed.tokens.len() {
+        match doc.parsed.tokens[j].text.as_str() {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            ";" | "," if depth == 0 => break,
+            "=" if depth == 0 => {
+                if let Some(lit) = doc.parsed.tokens.get(j + 1) {
+                    if lit.kind == TokenKind::Number {
+                        let lower = lit.text.to_ascii_lowercase();
+                        let new_text = if is_double {
+                            if lower.ends_with('f') {
+                                None
+                            } else if lower.ends_with('d') {
+                                Some(format!("{}f", &lit.text[..lit.text.len() - 1]))
+                            } else if lower.contains('.') || lower.contains('e') {
+                                Some(format!("{}f", lit.text))
+                            } else {
+                                None
+                            }
+                        } else if lower.ends_with('l') {
+                            Some(lit.text[..lit.text.len() - 1].to_string())
+                        } else {
+                            None
+                        };
+                        if let Some(new_text) = new_text {
+                            edits.push(TextEdit {
+                                range: range(&doc.text, &doc.lines, lit.start, lit.end),
+                                new_text,
+                            });
+                        }
+                    }
+                }
+                break;
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    Some((edits, format!("Change to '{}'", new_type)))
+}
+
+fn switch_edit(doc: &DocState, diag_range: Range) -> Option<TextEdit> {
+    let start = doc.lines.offset(&doc.text, diag_range.start);
+    let end = doc.lines.offset(&doc.text, diag_range.end);
+    let tokens: Vec<Token> = doc
+        .parsed
+        .tokens
+        .iter()
+        .filter(|t| t.start >= start && t.end <= end)
+        .cloned()
+        .collect();
+    if tokens.is_empty() {
+        return None;
+    }
+
+    let mut i = 0usize;
+    let mut branches: Vec<(String, String)> = Vec::new();
+    let mut expr: Option<String> = None;
+    let mut default_body: Option<String> = None;
+
+    while i < tokens.len() {
+        if tokens[i].text == "else" {
+            i += 1;
+        }
+        if i >= tokens.len() || tokens[i].text != "if" {
+            return None;
+        }
+        i += 1;
+        if tokens.get(i).map(|t| t.text.as_str()) != Some("(") {
+            return None;
+        }
+        let open = i;
+        let close = matching_close(&tokens, open, "(", ")")?;
+        let mut eq = None;
+        let mut depth = 0i32;
+        for (j, token) in tokens.iter().enumerate().take(close).skip(open + 1) {
+            match token.text.as_str() {
+                "(" | "[" => depth += 1,
+                ")" | "]" => depth -= 1,
+                "==" if depth == 0 => {
+                    eq = Some(j);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let eq = eq?;
+        let this_expr = doc.text[tokens[open].end..tokens[eq].start]
+            .trim()
+            .to_string();
+        let literal = doc.text[tokens[eq].end..tokens[close].start]
+            .trim()
+            .to_string();
+        if this_expr.is_empty() || literal.is_empty() {
+            return None;
+        }
+        match &expr {
+            Some(existing) if existing != &this_expr => return None,
+            None => expr = Some(this_expr),
+            _ => {}
+        }
+        i = close + 1;
+        if tokens.get(i).map(|t| t.text.as_str()) != Some("{") {
+            return None;
+        }
+        let body_open = i;
+        let body_close = matching_close(&tokens, body_open, "{", "}")?;
+        let body = doc.text[tokens[body_open].end..tokens[body_close].start]
+            .trim()
+            .to_string();
+        branches.push((literal, body));
+        i = body_close + 1;
+        if tokens.get(i).map(|t| t.text.as_str()) == Some("else") {
+            if tokens.get(i + 1).map(|t| t.text.as_str()) == Some("if") {
+                i += 1;
+                continue;
+            }
+            if tokens.get(i + 1).map(|t| t.text.as_str()) == Some("{") {
+                let open = i + 1;
+                let close = matching_close(&tokens, open, "{", "}")?;
+                default_body = Some(
+                    doc.text[tokens[open].end..tokens[close].start]
+                        .trim()
+                        .to_string(),
+                );
+            } else {
+                return None;
+            }
+        }
+        break;
+    }
+    let expr = expr?;
+    let total = branches.len() + usize::from(default_body.is_some());
+    if total < 3 {
+        return None;
+    }
+
+    let line_start = doc.text[..tokens[0].start]
+        .rfind('\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let indent: String = doc.text[line_start..tokens[0].start]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+
+    let mut out = format!("switch ({}) {{\n", expr);
+    for (literal, body) in branches {
+        out.push_str(&format!("{}case {}:\n", indent, literal));
+        for line in body.lines() {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out.push_str(&format!("{}    break;\n", indent));
+    }
+    if let Some(body) = default_body {
+        out.push_str(&format!("{}default:\n", indent));
+        for line in body.lines() {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push_str(&format!("{}}}", indent));
+    Some(TextEdit {
+        range: diag_range,
+        new_text: out,
+    })
 }
 
 fn atan2_edit(doc: &DocState, range: Range) -> Option<TextEdit> {

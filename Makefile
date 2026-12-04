@@ -8,6 +8,7 @@ test:
 	node tests/lsp-smoke.mjs
 	node tests/lsp-deep.mjs
 	node tests/lsp-nav.mjs
+	node tests/lsp-types.mjs
 	node tests/lsp-large.mjs
 	node tests/lsp-minimal.mjs
 

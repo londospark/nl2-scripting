@@ -109,7 +109,9 @@ pub fn goto_implementation(
                 locations.extend(subs.iter().filter_map(class_location));
             }
         }
-        Target::Member { fqn, name, kind } if kind == "method" => {
+        Target::Member {
+            fqn, name, kind, ..
+        } if kind == "method" => {
             for sub in subtypes_of(index, &fqn) {
                 if let Some(member) = sub.methods.iter().find(|m| m.name == name) {
                     if let Some(loc) = member_location(&sub, member) {
@@ -212,11 +214,31 @@ pub fn goto_type_definition(
 
 /* --------------------------------------------------------- call hierarchy */
 
-fn method_target(cls: &ClassInfo, member: &MemberInfo) -> Target {
+fn parsed_method_key(index: &ApiIndex, cls: &ClassInfo, m: &crate::parser::ParsedMethod) -> String {
+    let ctx = ClassCtx::of(Some(cls));
+    let types = m
+        .params
+        .iter()
+        .map(|p| {
+            let ty = index.resolve_type(&p.ty, &ctx);
+            let base = ty
+                .cls
+                .as_ref()
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| ty.raw.clone());
+            format!("{}{}", base, "[]".repeat(ty.array_dims))
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{}({})", m.name, types)
+}
+
+fn method_target(index: &ApiIndex, cls: &ClassInfo, member: &MemberInfo) -> Target {
     Target::Member {
         fqn: cls.fqn.clone(),
         name: member.name.clone(),
         kind: member.kind.clone(),
+        key: index.method_key(cls, member),
     }
 }
 
@@ -226,7 +248,9 @@ fn call_item(
     target: &Target,
 ) -> Option<CallHierarchyItem> {
     let (fqn, name) = match target {
-        Target::Member { fqn, name, kind } if kind == "method" => (fqn, name),
+        Target::Member {
+            fqn, name, kind, ..
+        } if kind == "method" => (fqn, name),
         _ => return None,
     };
     let cls = index.by_fqn(fqn)?;
@@ -352,6 +376,7 @@ pub fn incoming_calls(
                 fqn: cls.fqn.clone(),
                 name: caller.name.clone(),
                 kind: "method".into(),
+                key: parsed_method_key(index, cls, caller),
             };
             let caller_item = match call_item(index, texts, &caller_target) {
                 Some(i) => i,
@@ -391,7 +416,9 @@ pub fn outgoing_calls(
 ) -> Option<Vec<CallHierarchyOutgoingCall>> {
     let target = target_from_item(item)?;
     let (fqn, name) = match &target {
-        Target::Member { fqn, name, kind } if kind == "method" => (fqn.clone(), name.clone()),
+        Target::Member {
+            fqn, name, kind, ..
+        } if kind == "method" => (fqn.clone(), name.clone()),
         _ => return None,
     };
     let cls = index.by_fqn(&fqn)?;
@@ -442,7 +469,7 @@ pub fn outgoing_calls(
             Some(c) if c.1.kind == "method" => c,
             _ => continue,
         };
-        let callee_target = method_target(&declaring, &member);
+        let callee_target = method_target(index, &declaring, &member);
         let callee_item = match call_item(index, texts, &callee_target) {
             Some(i) => i,
             None => continue,

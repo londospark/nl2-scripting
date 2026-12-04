@@ -11,10 +11,10 @@ VS Code, Neovim, Helix, Emacs, Sublime Text and anything else that speaks the
 protocol. The API model is generated from the official reference.
 
 ```
-completion      p50 1.08 ms   p95 1.73 ms
-hover           p50 0.05 ms   p95 0.11 ms
-semanticTokens  p50 0.38 ms   p95 0.64 ms
-cold start      5.6 ms        binary 3.21 MiB
+completion      p50 1.33 ms   p95 2.72 ms
+hover           p50 0.04 ms   p95 0.12 ms
+semanticTokens  p50 0.66 ms   p95 0.82 ms
+cold start      5.6 ms        binary 3.33 MiB
 ```
 
 ## What you get
@@ -26,7 +26,7 @@ cold start      5.6 ms        binary 3.21 MiB
 | Signature help | Overloads, active parameter, nested calls and constructors |
 | Go to definition | Jumps into generated API stubs with the original docs |
 | Find references | Resolves by declaration, so shadowed locals and inherited members behave correctly |
-| Rename / prepare-rename | Locals, fields, methods and classes across files; API members are read-only |
+| Rename / prepare-rename | Locals, fields, methods and classes across files; methods are grouped with their overrides/implementations by signature; API members are read-only |
 | Go to implementation | Subclasses and interface implementations (transitive) |
 | Go to type definition | The declared type of a local, field or expression |
 | Call hierarchy | Incoming callers and outgoing callees |
@@ -36,6 +36,7 @@ cold start      5.6 ms        binary 3.21 MiB
 | Code actions | `bool` fix, `static`/`final` insertion, `Math.atan2`, move class to its own file, organize imports |
 | Semantic highlighting | API classes/methods/fields distinguished from locals and user types |
 | Document/workspace symbols | Class, fields, methods; `Ctrl+T` for API classes |
+| Type checking | Undefined names, wrong argument types/counts, assignment/return mismatches, non-bool conditions, access violations, abstract instantiation, final overrides, interface completeness, arrays and operators |
 | Diagnostics | Language rules plus performance/style hints from the official tips page |
 | Access rules | `private`/`protected`/package-private members are filtered from completion and hover |
 | Doc comments | `/** ... */` on your classes, fields and methods appears in hover and completion |
@@ -70,13 +71,39 @@ never blocking):
 | Method does not touch instance state and can be `static` | Make `static` |
 | Public non-static method in a class that is never extended can be `final` | Make `final` |
 | `Math.atan(x / y)` | Replace with `Math.atan2(x, y)` |
-| Three or more `if`/`else if` branches | — (switch conversion is not automatic) |
-| `new` inside a loop or in `onNextFrame`/`onLateUpdate` | — (reuse requires a field) |
-| `double`/`long` | — (precision is a human decision) |
+| Three or more `if`/`else if` branches | Convert to `switch` when every branch is `expr == literal` |
+| `double`/`long` | Change to `float`/`int`, adjusting a literal suffix when present |
+| `new` inside a loop or in `onNextFrame`/`onLateUpdate` | Suppress this hint (reuse semantics cannot be automated safely) |
+| Any other hint | Suppress this hint (`// nl2: ignore-next-line`) |
 
 The tips page also contains advice that cannot be checked statically (loop
 hoisting, common-subexpression reuse, Shared VM settings, splitting scripts,
 reverse loops), so those are documented rather than diagnosed.
+
+## Type checking
+
+`checker.rs` is a separate semantic pass. It reports:
+
+- unknown variables, types and members;
+- wrong argument counts and argument types, with overload selection by the most
+  specific matching signature;
+- assignment and return type mismatches (`null` and numeric widening are
+  allowed);
+- non-`bool` conditions in `if`/`while`/`for`/`do`/ternary;
+- invalid operators and array indexing on non-arrays;
+- `private`/`protected`/package-private access violations;
+- instantiating an abstract class or interface;
+- extending a final class or overriding a final method;
+- missing interface methods (compared by resolved signature, so
+  `TrackTrigger` and `com.nolimitscoaster.TrackTrigger` match);
+- duplicate fields and duplicate method signatures;
+- `break`/`continue` outside a loop or switch;
+- `this`/`super` and instance members in static methods.
+
+It is deliberately conservative about control flow: a non-void method only
+needs at least one value-returning `return`, not a proof that every path
+returns. Suppression comments (`// nl2: ignore` or
+`// nl2: ignore nlvm-code`) work for any diagnostic.
 
 The **Organize imports** source action removes unused imports and adds missing
 unambiguous ones (for example `import nlvm.math3d.Vector3f;`). The
@@ -211,16 +238,17 @@ there is no way around that in Java, and it does not affect resolution of
 ## Testing
 
 ```sh
-cargo test -p nlvm-lsp          # 79 unit tests incl. a deterministic fuzz test
+cargo test -p nlvm-lsp          # 103 unit tests incl. a deterministic fuzz test
 node tests/lsp-smoke.mjs        # end-to-end LSP smoke test
 node tests/lsp-deep.mjs         # workspace, incremental sync, CRLF, hostile input, stress
 node tests/lsp-nav.mjs          # references, rename, highlights, folding, fixes, hierarchies
+node tests/lsp-types.mjs         # type errors, override rename, switch/width/suppress fixes
 node tests/lsp-large.mjs        # 251-file workspace indexing and request latency
 node tests/lsp-minimal.mjs      # client that advertises no optional capabilities
 node tests/bench.mjs            # latency
 ```
 
-CI runs formatting, clippy with `-D warnings`, the unit suite and all five
+CI runs formatting, clippy with `-D warnings`, the unit suite and all six
 integration suites on every push and pull request. Tagging `v*` builds the
 release binaries and the bundled VSIX.
 
@@ -258,15 +286,13 @@ tests/                    LSP integration tests and benchmark
 
 ## Limitations
 
-- Not a full compiler: argument types, unknown members and missing returns are
-  not checked.
-- Rename follows the declaration it resolves to. Overridden methods are not
-  renamed together with their base declaration.
+- Control-flow checking is conservative: a non-void method only needs one
+  value-returning `return`, not a proof that every branch returns.
+- `new` hoisting is not automated: reusing an object changes its lifetime, so
+  the server offers suppression instead.
 - New files created outside VS Code are not picked up until the server
   restarts; workspace folder changes are handled.
-- `new` allocations in loops, 64-bit type usage and switch conversion are
-  hints without automatic fixes, because the safe transformation depends on
-  intent.
+- Move-class refuses to overwrite an existing `ClassName.nlvm`.
 - Type hierarchy is still a proposed LSP extension. `lsp-types` 0.94 has the
   request/response types but not the server capability, so `vendor/lsp-types`
   carries a one-field patch that adds `typeHierarchyProvider`. Remove the
