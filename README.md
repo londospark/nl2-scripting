@@ -183,7 +183,7 @@ binary in `NLVM_LSP_BIN`.
 
 ### Release artifacts
 
-`v0.1.0-alpha.2` is the current prerelease. A `v*` tag builds:
+`v0.1.0-alpha.3` is the current prerelease. A `v*` tag builds:
 
 - `nlvm-lsp-x86_64-unknown-linux-gnu`
 - `nlvm-lsp-x86_64-apple-darwin`
@@ -286,7 +286,7 @@ there is no way around that in Java, and it does not affect resolution of
 ## Testing
 
 ```sh
-cargo test -p nlvm-lsp          # 115 unit tests incl. a deterministic fuzz test
+cargo test -p nlvm-lsp          # 118 unit tests incl. a deterministic fuzz test
 node tests/lsp-smoke.mjs        # end-to-end LSP smoke test
 node tests/lsp-deep.mjs         # workspace, incremental sync, CRLF, hostile input, stress
 node tests/lsp-nav.mjs          # references, rename, highlights, folding, fixes, hierarchies
@@ -302,7 +302,9 @@ CI runs formatting, clippy with `-D warnings`, the unit suite and all eight
 integration suites on pushes/PRs (the macOS/Windows unit job runs only on tags
 or manually to conserve runner minutes). The checker corpus in `tests/corpus`
 is a false-positive regression suite; see its README for sources and licenses. Tagging `v*` builds the
-release binaries and the bundled VSIX.
+release binaries and the bundled VSIX. Editor integrations are checked
+headlessly where possible; see [docs/editors-testing.md](docs/editors-testing.md)
+for what passed and the short manual GUI checklist.
 
 The unit suite covers the lexer, UTF-16 position mapping, the parser, name
 resolution, expression type inference, every LSP feature, stub generation and
@@ -352,10 +354,14 @@ tests/                    LSP integration tests and benchmark
 
 ## Limitations
 
-- Control-flow checking is conservative: a non-void method only needs one
-  value-returning `return`, not a proof that every branch returns.
-- `new` hoisting is not automated: reusing an object changes its lifetime, so
-  the server offers suppression instead.
+- Control-flow checking proves the common cases (`if`/`else`, sequential
+  returns, `do`, `while (true)`, `for (;;)`). Switch handling is conservative:
+  a switch with a `default` and a return is treated as returning. Exotic
+  control flow is under-reported rather than falsely flagged.
+- `new` hoisting is only automated when a call has a matching float overload
+  (`setTranslation(new Vector3f(x, y, z))` → `setTranslation(x, y, z)`).
+  Reusing a mutable object otherwise changes its lifetime, so the remaining
+  cases offer suppression.
 - New files created outside VS Code are not picked up until the server
   restarts; workspace folder changes are handled.
 - Move-class refuses to overwrite an existing `ClassName.nlvm`.
@@ -370,6 +376,12 @@ tests/                    LSP integration tests and benchmark
   NLVM cleanly (`bool` is a `type_identifier`), so no grammar fork is needed.
 - The VS Code extension does not bundle the server binary; build it and put it
   on `PATH` or set `nl2.serverPath`.
+
+## Publishing
+
+See [docs/publishing.md](docs/publishing.md) for Open VSX and Zed submission
+steps. Zed's AI policy prohibits autonomous-agent pull requests, so that
+submission is intentionally left for you to open.
 
 ## Changelog
 

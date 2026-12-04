@@ -1,6 +1,6 @@
 [package]
 name = "nlvm-lsp"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition = "2021"
 description = "Language server for NoLimits 2 (NLVM) scripts"
 license = "MIT"

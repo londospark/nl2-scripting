@@ -4,6 +4,25 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.3] - 2026-12-04
+
+### Added
+
+- Definite-return analysis: `if`/`else`, sequential returns, `do`/`while`
+  (`while (true)` and `for (;;)`), and a conservative switch rule.
+- **Use float overload** fix for `new Vector3f(...)` passed to
+  `setTranslation`/`setRotation`/`setScale` inside loops or per-frame callbacks.
+- `docs/publishing.md` with Open VSX and Zed submission steps, including Zed's
+  AI policy constraint.
+- `docs/editors-testing.md` and `tests/editors/` with the headless checks used
+  for VS Code, Neovim, Emacs, Sublime Text, Helix, Zed and the IntelliJ stub.
+
+### Fixed
+
+- The default `nl2.serverPath` value (`nlvm-lsp`) no longer shadows the
+  platform binary bundled in the VSIX. Only an explicit non-default path
+  overrides the bundled server.
+
 ## [0.1.0-alpha.2] - 2026-12-04
 
 ### Added

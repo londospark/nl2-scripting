@@ -1455,6 +1455,11 @@ pub fn code_actions(
                     );
                 }
             }
+            crate::tips::CODE_NEW_LOOP => {
+                if let Some(edit) = float_overload_edit(index, doc, diag) {
+                    push_fix(&mut out, uri, diag, "Use float overload".to_string(), edit);
+                }
+            }
             crate::tips::CODE_SWITCH => {
                 if let Some(edit) = switch_edit(doc, diag.range) {
                     push_fix(&mut out, uri, diag, "Convert to switch".to_string(), edit);
@@ -1580,6 +1585,112 @@ fn interface_edit(index: &ApiIndex, doc: &DocState, diag: &Diagnostic) -> Option
             end: pos,
         },
         new_text: text,
+    })
+}
+
+fn count_args(tokens: &[Token], open: usize, close: usize) -> usize {
+    let mut depth = 0i32;
+    let mut commas = 0usize;
+    let mut any = false;
+    for token in &tokens[open + 1..close] {
+        match token.text.as_str() {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => depth -= 1,
+            "," if depth == 0 => commas += 1,
+            _ => {}
+        }
+        if token.text != "," {
+            any = true;
+        }
+    }
+    if any {
+        commas + 1
+    } else {
+        0
+    }
+}
+
+/// `setTranslation(new Vector3f(x, y, z))` → `setTranslation(x, y, z)` when
+/// the target has a matching float overload. This is the tips-page advice and
+/// is safe because it removes an allocation without reusing mutable state.
+fn float_overload_edit(index: &ApiIndex, doc: &DocState, diag: &Diagnostic) -> Option<TextEdit> {
+    let start = doc.lines.offset(&doc.text, diag.range.start);
+    let new_idx = token_at(&doc.parsed.tokens, start)?;
+    let tokens = &doc.parsed.tokens;
+    if tokens.get(new_idx).map(|t| t.text.as_str()) != Some("new")
+        || tokens.get(new_idx + 1).map(|t| t.text.as_str()) != Some("Vector3f")
+        || tokens.get(new_idx + 2).map(|t| t.text.as_str()) != Some("(")
+    {
+        return None;
+    }
+    let ctor_close = matching_close(tokens, new_idx + 2, "(", ")")?;
+    if tokens.get(ctor_close + 1).map(|t| t.text.as_str()) != Some(")") {
+        return None;
+    }
+    if new_idx == 0 || tokens.get(new_idx - 1).map(|t| t.text.as_str()) != Some("(") {
+        return None;
+    }
+    let name_idx = new_idx.checked_sub(2)?;
+    let name = tokens.get(name_idx)?;
+    if name.kind != TokenKind::Ident {
+        return None;
+    }
+    let argc = count_args(tokens, new_idx + 2, ctor_close);
+    if argc == 0 {
+        return None;
+    }
+
+    let ctx = ClassCtx {
+        pkg: doc.parsed.package.clone(),
+        imports: doc.parsed.imports.clone(),
+        current: doc.cls.clone(),
+    };
+    let cls = if name_idx > 0 && tokens[name_idx - 1].text == "." {
+        expression_before_dot(
+            index,
+            tokens,
+            &doc.text,
+            name_idx - 1,
+            &ctx,
+            &doc.parsed.locals,
+            start,
+        )?
+        .ty
+        .cls?
+    } else {
+        doc.cls.clone()?
+    };
+
+    let has_float = index
+        .all_members(&cls)
+        .into_iter()
+        .any(|(declaring, method)| {
+            method.is_method()
+                && method.name == name.text
+                && method.params.len() == argc
+                && method.params.iter().all(|p| {
+                    let ty = index.resolve_type(&p.ty, &ClassCtx::of(Some(&declaring)));
+                    ty.cls.is_none() && ty.array_dims == 0 && ty.raw == "float"
+                })
+        });
+    if !has_float {
+        return None;
+    }
+
+    let args = doc.text[tokens[new_idx + 2].end..tokens[ctor_close].start]
+        .trim()
+        .to_string();
+    if args.is_empty() {
+        return None;
+    }
+    Some(TextEdit {
+        range: range(
+            &doc.text,
+            &doc.lines,
+            tokens[new_idx].start,
+            tokens[ctor_close].end,
+        ),
+        new_text: args,
     })
 }
 

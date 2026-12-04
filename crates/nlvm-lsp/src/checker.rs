@@ -156,7 +156,6 @@ struct Checker<'a> {
     ret: TypeRef,
     static_ctx: bool,
     loop_depth: usize,
-    saw_value_return: bool,
     pos: usize,
     end: usize,
 }
@@ -182,7 +181,6 @@ pub fn check(index: &ApiIndex, doc: &DocState) -> Vec<Diagnostic> {
         },
         static_ctx: false,
         loop_depth: 0,
-        saw_value_return: false,
         pos: 0,
         end: 0,
     };
@@ -330,17 +328,16 @@ impl<'a> Checker<'a> {
         self.ret = ret.clone();
         self.static_ctx = method.modifiers.iter().any(|m| m == "static");
         self.loop_depth = 0;
-        self.saw_value_return = false;
         self.pos = start + 1;
         self.end = end;
         self.block_body();
 
-        if !self.ret_is_void() && !self.saw_value_return {
+        if !self.ret_is_void() && !returns_on_all_paths(self.tokens(), start + 1, end) {
             self.error(
                 method.start,
                 method.start + method.name.len(),
                 CODE_RETURN,
-                "Missing return value.".into(),
+                "Not all paths return a value.".into(),
             );
         }
     }
@@ -793,7 +790,6 @@ impl<'a> Checker<'a> {
             return;
         }
         let value = self.expression(0);
-        self.saw_value_return = true;
         if self.ret_is_void() {
             self.error(
                 token.start,
@@ -2158,5 +2154,168 @@ fn number_type(text: &str) -> &'static str {
         "double"
     } else {
         "int"
+    }
+}
+
+/* ------------------------------------------------------- return flow */
+
+/// True when every path through the token range executes a `return`.
+fn returns_on_all_paths(tokens: &[Token], start: usize, end: usize) -> bool {
+    flow_block(tokens, start, end).0
+}
+
+fn flow_block(tokens: &[Token], mut i: usize, end: usize) -> (bool, usize) {
+    while i < end {
+        if tokens[i].text == "}" {
+            return (false, i);
+        }
+        let (returns, next) = flow_statement(tokens, i, end);
+        if returns {
+            return (true, next);
+        }
+        i = next.max(i + 1);
+    }
+    (false, i)
+}
+
+fn flow_statement(tokens: &[Token], i: usize, end: usize) -> (bool, usize) {
+    let text = tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
+    match text {
+        "{" => {
+            if let Some(close) = matching_close(tokens, i, "{", "}") {
+                let (returns, _) = flow_block(tokens, i + 1, close);
+                (returns, close + 1)
+            } else {
+                (false, end)
+            }
+        }
+        "if" => {
+            let open = match tokens[i..].iter().position(|t| t.text == "(") {
+                Some(p) => i + p,
+                None => return (false, i + 1),
+            };
+            let close = match matching_close(tokens, open, "(", ")") {
+                Some(c) => c,
+                None => return (false, i + 1),
+            };
+            let (then_returns, mut after) = flow_statement(tokens, close + 1, end);
+            let mut else_returns = false;
+            if tokens.get(after).map(|t| t.text.as_str()) == Some("else") {
+                let (r, next) = flow_statement(tokens, after + 1, end);
+                else_returns = r;
+                after = next;
+            }
+            (then_returns && else_returns, after)
+        }
+        "while" => {
+            let body = skip_header(tokens, i, end);
+            let (body_returns, after) = flow_statement(tokens, body, end);
+            let always = tokens.get(i + 1).map(|t| t.text == "(").unwrap_or(false)
+                && tokens.get(i + 2).map(|t| t.text == "true").unwrap_or(false);
+            (always && body_returns, after)
+        }
+        "for" => {
+            let body = skip_header(tokens, i, end);
+            let (body_returns, after) = flow_statement(tokens, body, end);
+            // `for (;;)` has no condition.
+            let always = tokens[i..body].iter().filter(|t| t.text == ";").count() == 2
+                && !tokens[i..body].iter().any(|t| t.text == "?");
+            (always && body_returns, after)
+        }
+        "do" => {
+            let (body_returns, after) = flow_statement(tokens, i + 1, end);
+            let mut next = after;
+            if tokens.get(next).map(|t| t.text.as_str()) == Some("while") {
+                if let Some(open) = tokens[next..].iter().position(|t| t.text == "(") {
+                    let open = next + open;
+                    if let Some(close) = matching_close(tokens, open, "(", ")") {
+                        next = close + 1;
+                    }
+                }
+            }
+            if tokens.get(next).map(|t| t.text.as_str()) == Some(";") {
+                next += 1;
+            }
+            (body_returns, next)
+        }
+        "switch" => {
+            let open = match tokens[i..].iter().position(|t| t.text == "{") {
+                Some(p) => i + p,
+                None => return (false, i + 1),
+            };
+            let close = match matching_close(tokens, open, "{", "}") {
+                Some(c) => c,
+                None => return (false, i + 1),
+            };
+            // Conservative: a switch with a default and at least one return is
+            // treated as returning. Under-reporting is safer than a false
+            // "missing return" on valid fall-through code.
+            let has_default = tokens[open + 1..close].iter().any(|t| t.text == "default");
+            let has_return = tokens[open + 1..close].iter().any(|t| t.text == "return");
+            (has_default && has_return, close + 1)
+        }
+        "return" => {
+            let mut j = i + 1;
+            while j < end && tokens[j].text != ";" && tokens[j].text != "}" {
+                j += 1;
+            }
+            if tokens.get(j).map(|t| t.text.as_str()) == Some(";") {
+                j += 1;
+            }
+            (true, j)
+        }
+        "break" | "continue" => {
+            let mut j = i + 1;
+            while j < end && tokens[j].text != ";" && tokens[j].text != "}" {
+                j += 1;
+            }
+            if tokens.get(j).map(|t| t.text.as_str()) == Some(";") {
+                j += 1;
+            }
+            (false, j)
+        }
+        "try" => {
+            let body = if tokens.get(i + 1).map(|t| t.text.as_str()) == Some("{") {
+                matching_close(tokens, i + 1, "{", "}").unwrap_or(end)
+            } else {
+                i + 1
+            };
+            (false, body + 1)
+        }
+        _ => {
+            // Declaration or expression statement: skip to `;` at depth 0.
+            let mut j = i;
+            let mut depth = 0i32;
+            while j < end {
+                match tokens[j].text.as_str() {
+                    "(" | "[" | "{" => depth += 1,
+                    ")" | "]" | "}" => {
+                        if depth == 0 {
+                            return (false, j);
+                        }
+                        depth -= 1;
+                    }
+                    ";" if depth == 0 => {
+                        j += 1;
+                        break;
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+            (false, j)
+        }
+    }
+}
+
+/// Index of the body token after a `while (...)`/`for (...)` header.
+fn skip_header(tokens: &[Token], i: usize, end: usize) -> usize {
+    let open = match tokens[i..].iter().position(|t| t.text == "(") {
+        Some(p) => i + p,
+        None => return i + 1,
+    };
+    match matching_close(tokens, open, "(", ")") {
+        Some(close) => (close + 1).min(end),
+        None => end,
     }
 }

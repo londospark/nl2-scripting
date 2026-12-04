@@ -19,3 +19,4 @@ vendor/**
 .github/**
 build/**
 Makefile
+docs/**

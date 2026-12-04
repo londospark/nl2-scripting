@@ -2493,3 +2493,87 @@ fn typechecker_multi_field_initializers() {
         crate::checker::CODE_TYPE,
     );
 }
+
+#[test]
+fn typechecker_definite_return() {
+    assert_no_code(
+        script("int f(bool c) { if (c) { return 1; } else { return 2; } }"),
+        "tc-return-both",
+        crate::checker::CODE_RETURN,
+    );
+    assert_no_code(
+        script("int f(bool c) { if (c) return 1; else return 2; }"),
+        "tc-return-single",
+        crate::checker::CODE_RETURN,
+    );
+    assert_no_code(
+        script("int f(bool c) { if (c) { return 1; } return 2; }"),
+        "tc-return-after-if",
+        crate::checker::CODE_RETURN,
+    );
+    assert_code(
+        script("int f(bool c) { if (c) { return 1; } }"),
+        "tc-return-missing-branch",
+        crate::checker::CODE_RETURN,
+    );
+    assert_no_code(
+        script("int f(int x) { switch (x) { case 0: return 1; default: return 2; } }"),
+        "tc-return-switch",
+        crate::checker::CODE_RETURN,
+    );
+    assert_no_code(
+        script("int f() { while (true) { return 1; } }"),
+        "tc-return-while-true",
+        crate::checker::CODE_RETURN,
+    );
+    assert_no_code(
+        script("int f() { do { return 1; } while (false); }"),
+        "tc-return-do",
+        crate::checker::CODE_RETURN,
+    );
+    assert_code(
+        script("int f() { while (false) { return 1; } }"),
+        "tc-return-while-false",
+        crate::checker::CODE_RETURN,
+    );
+}
+
+#[test]
+fn fix_uses_float_overload_for_vector_in_loop() {
+    let src = script(
+        "void f(SceneObjectElement e) { for (int i = 0; i < 3; i++) { e.setTranslation(new Vector3f(1.0f, 2.0f, 3.0f)); } }",
+    );
+    let (index, texts, uris) = workspace(&[("A.nlvm", &src)], "float-overload");
+    let d = refs::build_state(&index, &uris[0], &src);
+    let diags = features::diagnostics(&index, &d);
+    assert!(
+        codes(&diags).contains(&tips::CODE_NEW_LOOP.to_string()),
+        "{:?}",
+        codes(&diags)
+    );
+    let actions = features::code_actions(
+        &index,
+        &d,
+        &uris[0],
+        &action_params(&uris[0], diags),
+        &texts,
+    );
+    let edit = action_edit(&actions, "Use float overload").expect("float overload fix");
+    assert_eq!(edit.new_text, "1.0f, 2.0f, 3.0f");
+}
+
+#[test]
+fn no_float_overload_fix_without_a_matching_call() {
+    let src = script("void f() { for (int i = 0; i < 3; i++) { Vector3f v = new Vector3f(); } }");
+    let (index, texts, uris) = workspace(&[("A.nlvm", &src)], "no-float-overload");
+    let d = refs::build_state(&index, &uris[0], &src);
+    let diags = features::diagnostics(&index, &d);
+    let actions = features::code_actions(
+        &index,
+        &d,
+        &uris[0],
+        &action_params(&uris[0], diags),
+        &texts,
+    );
+    assert!(action_edit(&actions, "Use float overload").is_none());
+}

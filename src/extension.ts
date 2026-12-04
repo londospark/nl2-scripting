@@ -12,10 +12,17 @@ import {
 let client: LanguageClient | undefined;
 
 function serverCommand(context: ExtensionContext): string {
-  const configured = workspace.getConfiguration("nl2").get<string>("serverPath");
-  if (configured && configured.trim()) {
-    return configured.trim();
+  const configured = workspace
+    .getConfiguration("nl2")
+    .get<string>("serverPath")
+    ?.trim();
+
+  // An explicit non-default path wins. The default value is the bare name
+  // "nlvm-lsp", which must not shadow the platform binary bundled in the VSIX.
+  if (configured && configured !== "nlvm-lsp") {
+    return configured;
   }
+
   const exe = process.platform === "win32" ? "nlvm-lsp.exe" : "nlvm-lsp";
   const bundled = context.asAbsolutePath(path.join("bin", exe));
   if (fs.existsSync(bundled)) {
@@ -28,7 +35,7 @@ function serverCommand(context: ExtensionContext): string {
     }
     return bundled;
   }
-  return "nlvm-lsp";
+  return configured || "nlvm-lsp";
 }
 
 function serverOptions(context: ExtensionContext): ServerOptions {

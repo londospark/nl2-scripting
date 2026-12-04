@@ -2,7 +2,7 @@
   "name": "nl2-scripting",
   "displayName": "NoLimits 2 Scripting",
   "description": "NLVM language support for NoLimits 2: completion, hover docs, signature help, go-to-definition, semantic highlighting and diagnostics for the full scripting API.",
-  "version": "0.1.0-alpha.2",
+  "version": "0.1.0-alpha.3",
   "publisher": "londo",
   "license": "MIT",
   "private": true,
