@@ -1,0 +1,14 @@
+[workspace]
+members = ["crates/nlvm-lsp"]
+resolver = "2"
+
+[patch.crates-io]
+# Adds `typeHierarchyProvider` to ServerCapabilities (a proposed LSP feature).
+# Drop this when lsp-types/tower-lsp expose it upstream.
+lsp-types = { path = "vendor/lsp-types" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

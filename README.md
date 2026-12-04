@@ -1,0 +1,283 @@
+# NoLimits 2 Scripting
+
+Language support for **NLVM**, the scripting language used by NoLimits 2.
+Completion, hover documentation, signature help, go-to-definition, semantic
+highlighting and diagnostics for the entire scripting API.
+
+The server is a single Rust binary (~3 MB), built on LSP so it works in
+VS Code, Neovim, Helix, Emacs, Sublime Text and anything else that speaks the
+protocol. The API model is generated from the official reference.
+
+```
+completion      p50 1.08 ms   p95 1.73 ms
+hover           p50 0.05 ms   p95 0.11 ms
+semanticTokens  p50 0.38 ms   p95 0.64 ms
+cold start      5.6 ms        binary 3.21 MiB
+```
+
+## What you get
+
+| Feature | Notes |
+| --- | --- |
+| Completion | Members after `.`, locals/params, class names, `import` packages, after `new` |
+| Hover | Full API docs, parameter descriptions, return values, `since`, link to the reference |
+| Signature help | Overloads, active parameter, nested calls and constructors |
+| Go to definition | Jumps into generated API stubs with the original docs |
+| Find references | Resolves by declaration, so shadowed locals and inherited members behave correctly |
+| Rename / prepare-rename | Locals, fields, methods and classes across files; API members are read-only |
+| Go to implementation | Subclasses and interface implementations (transitive) |
+| Go to type definition | The declared type of a local, field or expression |
+| Call hierarchy | Incoming callers and outgoing callees |
+| Type hierarchy | Supertypes and subtypes (see the capability note below) |
+| Document highlights | Read/write occurrences of the symbol under the cursor |
+| Folding ranges | Classes, methods, blocks and multi-line comments |
+| Code actions | `bool` fix, `static`/`final` insertion, `Math.atan2`, move class to its own file, organize imports |
+| Semantic highlighting | API classes/methods/fields distinguished from locals and user types |
+| Document/workspace symbols | Class, fields, methods; `Ctrl+T` for API classes |
+| Diagnostics | Language rules plus performance/style hints from the official tips page |
+| Access rules | `private`/`protected`/package-private members are filtered from completion and hover |
+| Doc comments | `/** ... */` on your classes, fields and methods appears in hover and completion |
+| Workspace index | Cross-file classes, inheritance and member resolution; folders can be added/removed at runtime |
+
+Everything is derived from `data/api.json` (45 classes, 694 members) scraped
+from <https://nolimitscoaster.com/nolimits2/help/api/>.
+
+## Diagnostics and fixes
+
+Language rules from the NLVM reference (errors):
+
+| Rule | Fix |
+| --- | --- |
+| `boolean` is not an NLVM type | Quick fix → `bool` |
+| `$` or non-ASCII in identifiers | — |
+| Identifier starts with a digit (`2Test`) | — |
+| Nested class | — |
+| More than one class per file | Quick fix → move the extra class to `ClassName.nlvm` |
+| Anonymous class (`new Foo() { }`) | — |
+| Generics (`class Foo<T>`) | — |
+| Exceptions (`try`/`catch`/`finally`/`throw`/`throws`) | — |
+| Enums | — |
+| Unbalanced braces | — |
+
+Performance and style hints from the "Tips and Tricks" page (hint severity,
+never blocking):
+
+| Hint | Fix |
+| --- | --- |
+| `final` field with an initializer should be `static final` | Add `static` |
+| Method does not touch instance state and can be `static` | Make `static` |
+| Public non-static method in a class that is never extended can be `final` | Make `final` |
+| `Math.atan(x / y)` | Replace with `Math.atan2(x, y)` |
+| Three or more `if`/`else if` branches | — (switch conversion is not automatic) |
+| `new` inside a loop or in `onNextFrame`/`onLateUpdate` | — (reuse requires a field) |
+| `double`/`long` | — (precision is a human decision) |
+
+The tips page also contains advice that cannot be checked statically (loop
+hoisting, common-subexpression reuse, Shared VM settings, splitting scripts,
+reverse loops), so those are documented rather than diagnosed.
+
+The **Organize imports** source action removes unused imports and adds missing
+unambiguous ones (for example `import nlvm.math3d.Vector3f;`). The
+"move class" fix carries the package and the used imports into the new file.
+
+## Why not a Java LSP + stub JAR?
+
+NLVM is *based on* Java but is not Java:
+
+- **Java has no type alias.** `bool` cannot be made to mean `boolean`, in any
+  JDK (checked against Java 27). A `bool` class parses but `bool b = true;`
+  and `return true;` from `bool onInit()` do not compile, and `if (b)` fails.
+  Making jdtls work therefore needs a translating proxy that rewrites
+  `bool` → `boolean` in shadow files and maps every position back.
+- **`nlvm.lang` collides with `java.lang`.** `String`, `Math`, `System`,
+  `Integer`, `Boolean` and `Object` resolve to `java.lang` in Java, while NLVM
+  uses `nlvm.lang`. A raw stub JAR gives wrong completions and type errors for
+  the basic types.
+- A proxy has to fake a Java project, translate every response (including
+  rename/edits), and carry a 50–300 MB jdtls + JDK dependency. That is more
+  work than the purpose-built server, not less, and it is still wrong about
+  `bool`.
+
+There *is* a stub JAR in `tools/make_stub_jar.py` for people who want to use
+IntelliJ's Java tooling. It maps `nlvm.lang.*` onto the `java.lang` equivalents
+so simple names resolve, and accepts red squiggles on `bool`.
+
+## Build
+
+```sh
+cargo build --release -p nlvm-lsp      # target/release/nlvm-lsp
+cargo install --path crates/nlvm-lsp   # or install it into ~/.cargo/bin
+```
+
+Pre-built binaries (Linux x86_64, macOS x86_64/arm64, Windows x86_64) and the
+packaged extension are attached to each GitHub release. There is intentionally
+no crates.io release while the server carries the vendored `lsp-types` patch
+needed for the type-hierarchy capability.
+
+Optional VS Code extension, with the current platform's server bundled:
+
+```sh
+npm install
+npm run package:bundled                # nl2-scripting-1.0.0.vsix + bin/nlvm-lsp
+```
+
+Optional IntelliJ stub JAR:
+
+```sh
+python3 tools/make_stub_jar.py         # build/nlvm-api-stub.jar
+```
+
+## Editor setup
+
+### VS Code / Cursor
+
+Install the packaged extension and point it at the binary once, either by
+putting `nlvm-lsp` on `PATH`:
+
+```sh
+install -m755 target/release/nlvm-lsp ~/.local/bin/nlvm-lsp
+```
+
+or by setting `nl2.serverPath` to the absolute path in Settings. Then open a
+`.nlvm` file. The extension registers the language, grammar, snippets and the
+client; the server does the rest.
+
+### Neovim
+
+`editors/nvim` is an installable plugin. With lazy.nvim:
+
+```lua
+{
+  dir = "~/path/to/nl2-scripting/editors/nvim",
+  dependencies = { "nvim-treesitter/nvim-treesitter" },
+  opts = {},
+}
+```
+
+It registers the `nlvm` filetype, maps it to the Java parser
+(`:TSInstall java` required), installs the NLVM highlight queries, and starts
+`nlvm-lsp`. Use `opts = { cmd = { "/path/to/nlvm-lsp" } }` for a custom binary.
+
+### Helix
+
+Merge `editors/helix/languages.toml` into `~/.config/helix/languages.toml`, copy
+`editors/helix/queries/nlvm/` to `~/.config/helix/runtime/queries/nlvm/`, and
+make sure the Java grammar is built (`hx --grammar fetch && hx --grammar
+build`). See `editors/helix/README.md`.
+
+### Zed
+
+`editors/zed` is a Zed extension. Install it as a dev extension
+(`zed: extensions` → *Install Dev Extension*), after adding `nlvm-lsp` to
+`PATH`. It reuses the Java grammar and adds NLVM queries; enable
+`"semantic_tokens": "combined"` to combine tree-sitter and LSP highlighting.
+
+### Sublime Text
+
+```sh
+cp editors/sublime/NLVM.sublime-syntax ~/.config/sublime-text/Packages/User/
+```
+
+and merge the client from `editors/sublime/LSP.sublime-settings` into
+`Packages/User/LSP.sublime-settings` (requires the LSP package). Restart
+Sublime after adding the syntax; the syntax menu is built at startup.
+
+Two gotchas baked into the syntax file:
+
+- it must declare `version: 2`, because an extending syntax must share its
+  parent's version (Sublime's docs, "Limitations");
+- Java has no `primitive-types` context — primitives come from the
+  `storage_types` variable, so that is what gets overridden.
+
+### Emacs
+
+```elisp
+(add-to-list 'load-path "/path/to/editors/emacs")
+(require 'nlvm-mode)
+```
+
+`nlvm-mode` derives from `java-mode`; Eglot starts `nlvm-lsp` for it.
+
+### IntelliJ IDEA
+
+Add `build/nlvm-api-stub.jar` as a library to the project and associate
+`*.nlvm` with the Java file type (Settings → Editor → File Types → Java).
+You get member completion from the jar. `bool` will be marked as an error;
+there is no way around that in Java, and it does not affect resolution of
+`sim.getCoaster().` and friends.
+
+## Testing
+
+```sh
+cargo test -p nlvm-lsp          # 79 unit tests incl. a deterministic fuzz test
+node tests/lsp-smoke.mjs        # end-to-end LSP smoke test
+node tests/lsp-deep.mjs         # workspace, incremental sync, CRLF, hostile input, stress
+node tests/lsp-nav.mjs          # references, rename, highlights, folding, fixes, hierarchies
+node tests/lsp-large.mjs        # 251-file workspace indexing and request latency
+node tests/lsp-minimal.mjs      # client that advertises no optional capabilities
+node tests/bench.mjs            # latency
+```
+
+CI runs formatting, clippy with `-D warnings`, the unit suite and all five
+integration suites on every push and pull request. Tagging `v*` builds the
+release binaries and the bundled VSIX.
+
+The unit suite covers the lexer, UTF-16 position mapping, the parser, name
+resolution, expression type inference, every LSP feature, stub generation and
+hostile input. The integration suite exercises the real binary over stdio,
+including cross-file indexing and incremental edits.
+
+## Regenerating the API model
+
+```sh
+python3 tools/scrape_api.py     # writes data/api.json
+cargo build --release -p nlvm-lsp
+```
+
+## Repository layout
+
+```
+crates/nlvm-lsp/          Rust language server
+  src/lexer.rs            NLVM tokenizer
+  src/parser.rs           forgiving structural parser
+  src/resolve.rs          name resolution + expression typing
+  src/features.rs         LSP features and semantic tokens
+  src/docs.rs             markdown + generated API stubs
+  src/tests.rs            unit tests
+data/api.json             generated API model
+tools/scrape_api.py       reference scraper
+tools/make_stub_jar.py    optional Java stub JAR
+vendor/lsp-types/         lsp-types with the typeHierarchyProvider capability
+.github/workflows/        CI and release pipelines
+editors/                  per-editor setup
+syntaxes/, snippets/      VS Code assets
+tests/                    LSP integration tests and benchmark
+```
+
+## Limitations
+
+- Not a full compiler: argument types, unknown members and missing returns are
+  not checked.
+- Rename follows the declaration it resolves to. Overridden methods are not
+  renamed together with their base declaration.
+- New files created outside VS Code are not picked up until the server
+  restarts; workspace folder changes are handled.
+- `new` allocations in loops, 64-bit type usage and switch conversion are
+  hints without automatic fixes, because the safe transformation depends on
+  intent.
+- Type hierarchy is still a proposed LSP extension. `lsp-types` 0.94 has the
+  request/response types but not the server capability, so `vendor/lsp-types`
+  carries a one-field patch that adds `typeHierarchyProvider`. Remove the
+  `[patch.crates-io]` entry and the directory when upstream provides it.
+- The VS Code extension bundles only the current platform's binary; the
+  release workflow produces one VSIX per release with the Linux binary.
+- `bool` is NLVM-only; `boolean` is reported as a warning.
+- Tree-sitter is used for highlighting only. Stock `tree-sitter-java` parses
+  NLVM cleanly (`bool` is a `type_identifier`), so no grammar fork is needed.
+- The VS Code extension does not bundle the server binary; build it and put it
+  on `PATH` or set `nl2.serverPath`.
+
+## License
+
+MIT. The tree-sitter highlight queries include the MIT-licensed
+`tree-sitter-java` queries.

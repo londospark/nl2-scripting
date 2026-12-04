@@ -1,0 +1,92 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+import { type ExtensionContext, Uri, commands, window, workspace } from "vscode";
+import {
+  LanguageClient,
+  type LanguageClientOptions,
+  type ServerOptions,
+  TransportKind,
+} from "vscode-languageclient/node";
+
+let client: LanguageClient | undefined;
+
+function serverCommand(context: ExtensionContext): string {
+  const configured = workspace.getConfiguration("nl2").get<string>("serverPath");
+  if (configured && configured.trim()) {
+    return configured.trim();
+  }
+  const exe = process.platform === "win32" ? "nlvm-lsp.exe" : "nlvm-lsp";
+  const bundled = context.asAbsolutePath(path.join("bin", exe));
+  return fs.existsSync(bundled) ? bundled : "nlvm-lsp";
+}
+
+function serverOptions(context: ExtensionContext): ServerOptions {
+  const command = serverCommand(context);
+  return {
+    run: { command, args: [], transport: TransportKind.stdio },
+    debug: { command, args: [], transport: TransportKind.stdio },
+  };
+}
+
+function tipsEnabled(): boolean {
+  return workspace.getConfiguration("nl2.diagnostics").get<boolean>("tips", true);
+}
+
+function clientOptions(context: ExtensionContext): LanguageClientOptions {
+  return {
+    documentSelector: [
+      { scheme: "file", language: "nlvm" },
+      { scheme: "untitled", language: "nlvm" },
+    ],
+    initializationOptions: {
+      storagePath: context.globalStorageUri.fsPath,
+      diagnosticsTips: tipsEnabled(),
+    },
+    synchronize: {
+      fileEvents: workspace.createFileSystemWatcher("**/*.nlvm"),
+    },
+    outputChannel: window.createOutputChannel("NoLimits 2 Scripting", { log: true }),
+  };
+}
+
+export function activate(context: ExtensionContext): void {
+  client = new LanguageClient(
+    "nlvm",
+    "NoLimits 2 Scripting",
+    serverOptions(context),
+    clientOptions(context),
+  );
+  void client.start();
+
+  context.subscriptions.push(
+    workspace.onDidChangeConfiguration((event) => {
+      if (!event.affectsConfiguration("nl2.diagnostics.tips")) {
+        return;
+      }
+      void client?.sendNotification("workspace/didChangeConfiguration", {
+        settings: { nl2: { diagnostics: { tips: tipsEnabled() } } },
+      });
+    }),
+    commands.registerCommand("nl2.openApiReference", () => {
+      void commands.executeCommand(
+        "vscode.open",
+        Uri.parse("https://nolimitscoaster.com/nolimits2/help/api/"),
+      );
+    }),
+    commands.registerCommand("nl2.restartServer", async () => {
+      await client?.stop();
+      client = new LanguageClient(
+        "nlvm",
+        "NoLimits 2 Scripting",
+        serverOptions(context),
+        clientOptions(context),
+      );
+      await client.start();
+    }),
+  );
+}
+
+export function deactivate(): Thenable<void> | undefined {
+  return client?.stop();
+}

@@ -1,0 +1,79 @@
+{
+  "Script class": {
+    "prefix": "script",
+    "body": [
+      "package ${1:mypackage};",
+      "",
+      "import com.nolimitscoaster.*;",
+      "import nlvm.math3d.*;",
+      "",
+      "public class ${2:MyScript} extends Script {",
+      "    private float timer = 0.0f;",
+      "",
+      "    public bool onInit() {",
+      "        $0",
+      "        return true;",
+      "    }",
+      "",
+      "    public void onNextFrame(float tick) {",
+      "        timer += tick;",
+      "    }",
+      "}"
+    ],
+    "description": "A minimal NL2 script class"
+  },
+  "onInit": {
+    "prefix": "oninit",
+    "body": ["public bool onInit() {", "    $0", "    return true;", "}"],
+    "description": "Script initialisation"
+  },
+  "onNextFrame": {
+    "prefix": "onnextframe",
+    "body": ["public void onNextFrame(float tick) {", "    $0", "}"],
+    "description": "Per-frame update"
+  },
+  "onLateUpdate": {
+    "prefix": "onlateupdate",
+    "body": ["public void onLateUpdate() {", "    $0", "}"],
+    "description": "Called after all scripts have run onNextFrame"
+  },
+  "frame listener": {
+    "prefix": "framelistener",
+    "body": [
+      "class ${1:MyListener} implements FrameListener {",
+      "    public void onNextFrame(float tick) {",
+      "        $0",
+      "    }",
+      "}"
+    ],
+    "description": "A FrameListener implementation"
+  },
+  "track trigger listener": {
+    "prefix": "triggerlistener",
+    "body": [
+      "class ${1:MyTriggerListener} implements TrackTriggerListener {",
+      "    public void onTrainEntering(TrackTrigger trigger, Train train) {",
+      "        $0",
+      "    }",
+      "",
+      "    public void onTrainLeaving(TrackTrigger trigger, Train train) {",
+      "    }",
+      "}"
+    ],
+    "description": "A TrackTriggerListener implementation"
+  },
+  "block system controller": {
+    "prefix": "blocksystem",
+    "body": [
+      "class ${1:MyBlockController} implements BlockSystemController {",
+      "    $0",
+      "}"
+    ],
+    "description": "A BlockSystemController implementation"
+  },
+  "script parameter": {
+    "prefix": "param",
+    "body": ["${1:float} ${2:value} = sim.get${3:Float}Parameter(\"${4:id}\");"],
+    "description": "Read a script parameter"
+  }
+}

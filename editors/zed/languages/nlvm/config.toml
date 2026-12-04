@@ -1,0 +1,4 @@
+name = "NLVM"
+grammar = "java"
+path_suffixes = ["nlvm"]
+line_comments = ["// "]

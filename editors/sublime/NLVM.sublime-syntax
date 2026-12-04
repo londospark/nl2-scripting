@@ -1,0 +1,21 @@
+%YAML 1.2
+---
+name: NLVM
+file_extensions:
+  - nlvm
+scope: source.nlvm
+
+# Must match the parent's version (Java is version 2). A mismatch makes the
+# extension fail to load, so the syntax never shows up in the menu.
+version: 2
+extends: Packages/Java/Java.sublime-syntax
+
+# Sublime's Java syntax matches primitives through the `storage_types`
+# variable (used in var-types, object-types, instanceof, casts, ...).
+# There is no `primitive-types` context to meta_prepend to, so override the
+# variable instead. `bool` then highlights everywhere a Java primitive does.
+variables:
+  storage_types: |-
+    (?x:
+      bool|boolean|byte|char|short|int|long|float|double
+    )

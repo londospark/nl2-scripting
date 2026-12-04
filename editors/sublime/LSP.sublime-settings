@@ -1,0 +1,14 @@
+{
+	// Add this client to Packages/User/LSP.sublime-settings.
+	// Requires the LSP package (Package Control).
+	"clients":
+	{
+		"nlvm":
+		{
+			"enabled": true,
+			// Absolute path if nlvm-lsp is not on Sublime's PATH.
+			"command": ["nlvm-lsp"],
+			"selector": "source.nlvm",
+		},
+	},
+}

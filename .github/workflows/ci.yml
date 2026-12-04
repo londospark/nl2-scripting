@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test -p nlvm-lsp
+      - run: cargo build --release -p nlvm-lsp
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node tests/lsp-smoke.mjs
+      - run: node tests/lsp-deep.mjs
+      - run: node tests/lsp-nav.mjs
+      - run: node tests/lsp-large.mjs
+      - run: node tests/lsp-minimal.mjs
+
+  vscode:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: cargo build --release -p nlvm-lsp
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run package:bundled
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix
+          path: "*.vsix"

@@ -1,0 +1,114 @@
+{
+  "name": "nl2-scripting",
+  "displayName": "NoLimits 2 Scripting",
+  "description": "NLVM language support for NoLimits 2: completion, hover docs, signature help, go-to-definition, semantic highlighting and diagnostics for the full scripting API.",
+  "version": "1.0.0",
+  "publisher": "londo",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "nolimits",
+    "nl2",
+    "nlvm",
+    "scripting",
+    "coaster"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onLanguage:nlvm"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "nlvm",
+        "aliases": [
+          "NoLimits 2 Script",
+          "nlvm"
+        ],
+        "extensions": [
+          ".nlvm"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "nlvm",
+        "scopeName": "source.nlvm",
+        "path": "./syntaxes/nlvm.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "nlvm",
+        "path": "./snippets/nlvm.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "nl2.openApiReference",
+        "title": "NL2: Open Scripting API Reference"
+      },
+      {
+        "command": "nl2.restartServer",
+        "title": "NL2: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "NoLimits 2 Scripting",
+      "properties": {
+        "nl2.serverPath": {
+          "type": "string",
+          "default": "nlvm-lsp",
+          "description": "Path to the nlvm-lsp executable. Defaults to `nlvm-lsp` on PATH."
+        },
+        "nl2.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Trace communication with the NL2 language server."
+        },
+        "nl2.diagnostics.tips": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the performance/style hints from the NoLimits 2 tips page."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "package": "npm run build && vsce package --no-dependencies --allow-missing-repository",
+    "test:unit": "cargo test -p nlvm-lsp",
+    "test:lsp": "node tests/lsp-smoke.mjs && node tests/lsp-deep.mjs && node tests/lsp-nav.mjs && node tests/lsp-large.mjs && node tests/lsp-minimal.mjs",
+    "test": "npm run test:unit && npm run test:lsp",
+    "bench": "node tests/bench.mjs",
+    "package:bundled": "node tools/package-vsix.mjs"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^12.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.91.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.7.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/londospark/nl2-scripting"
+  }
+}

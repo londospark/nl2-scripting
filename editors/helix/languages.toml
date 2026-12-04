@@ -1,0 +1,15 @@
+# ~/.config/helix/languages.toml
+#
+# Reuses Helix's Java grammar. Copy queries/nlvm/highlights.scm to
+# ~/.config/helix/runtime/queries/nlvm/highlights.scm too.
+
+[language-server.nlvm-lsp]
+command = "nlvm-lsp"
+
+[[language]]
+name = "nlvm"
+scope = "source.nlvm"
+file-types = ["nlvm"]
+comment-token = "//"
+grammar = "java"
+language-servers = ["nlvm-lsp"]

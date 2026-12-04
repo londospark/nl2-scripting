@@ -1,0 +1,19 @@
+[package]
+name = "nlvm-lsp"
+version = "1.0.0"
+edition = "2021"
+description = "Language server for NoLimits 2 (NLVM) scripts"
+license = "MIT"
+repository = "https://github.com/londospark/nl2-scripting"
+keywords = ["nolimits", "nlvm", "lsp", "language-server"]
+categories = ["development-tools", "text-editors"]
+
+[[bin]]
+name = "nlvm-lsp"
+path = "src/main.rs"
+
+[dependencies]
+tower-lsp = "0.20"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
