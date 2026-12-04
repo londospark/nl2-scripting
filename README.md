@@ -157,7 +157,7 @@ binary in `NLVM_LSP_BIN`.
 
 ### Release artifacts
 
-`v1.0.0-alpha.1` is the first prerelease. A `v*` tag builds:
+`v0.1.0-alpha.1` is the first prerelease. A `v*` tag builds:
 
 - `nlvm-lsp-x86_64-unknown-linux-gnu`
 - `nlvm-lsp-x86_64-apple-darwin`
