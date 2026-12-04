@@ -1,3 +1,5 @@
+[![CI](https://github.com/londospark/nl2-scripting/actions/workflows/ci.yml/badge.svg)](https://github.com/londospark/nl2-scripting/actions/workflows/ci.yml)
+
 # NoLimits 2 Scripting
 
 Language support for **NLVM**, the scripting language used by NoLimits 2.
