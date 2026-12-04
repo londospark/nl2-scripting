@@ -215,13 +215,21 @@ pub fn tokenize(text: &str) -> Vec<Token> {
                     }
                     cur.bump();
                 }
-                if cur.peek() == Some('.') && cur.peek_at(1).is_some_and(|c| c.is_ascii_digit()) {
-                    cur.bump();
-                    while let Some(c) = cur.peek() {
-                        if !(c.is_ascii_digit() || c == '_') {
-                            break;
+                if cur.peek() == Some('.') {
+                    match cur.peek_at(1) {
+                        Some(c) if c.is_ascii_digit() => {
+                            cur.bump();
+                            while let Some(c) = cur.peek() {
+                                if !(c.is_ascii_digit() || c == '_') {
+                                    break;
+                                }
+                                cur.bump();
+                            }
                         }
-                        cur.bump();
+                        // `0.f`, `1.d`, `1.` and `1.e3` are valid literals.
+                        Some('f' | 'F' | 'd' | 'D' | 'e' | 'E') | None => cur.bump(),
+                        Some(c) if !is_ident_start(c) && c != '.' => cur.bump(),
+                        _ => {}
                     }
                 }
                 if matches!(cur.peek(), Some('e') | Some('E')) {

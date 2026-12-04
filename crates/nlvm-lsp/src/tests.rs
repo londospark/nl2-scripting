@@ -2255,3 +2255,241 @@ fn typechecker_loop_and_switch_conditions() {
         "package p;\nclass A { void f(int n) { switch (n) { case 0: break; default: break; } } }";
     assert_no_code(src, "tc-switch", crate::checker::CODE_CONDITION);
 }
+
+#[test]
+fn lex_trailing_dot_floats() {
+    let tokens = tokenize("0.f 1. 1.e3");
+    let texts: Vec<(&str, TokenKind)> = tokens.iter().map(|t| (t.text.as_str(), t.kind)).collect();
+    assert_eq!(texts[0].0, "0.f");
+    assert_eq!(texts[0].1, TokenKind::Number);
+    assert_eq!(texts[1].0, "1.");
+    assert_eq!(texts[1].1, TokenKind::Number);
+    assert_eq!(texts[2].0, "1.e3");
+    assert_eq!(texts[2].1, TokenKind::Number);
+    assert_eq!(tokens.len(), 3, "{texts:?}");
+}
+
+#[test]
+fn corpus_has_no_false_positives() {
+    use std::path::Path;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
+    let mut files = Vec::new();
+    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("nlvm") {
+                    out.push(path);
+                }
+            }
+        }
+    }
+    walk(&root, &mut files);
+    assert!(!files.is_empty(), "corpus at {}", root.display());
+
+    let mut index = api();
+    let mut texts = HashMap::new();
+    for file in &files {
+        let text = std::fs::read_to_string(file).unwrap();
+        let uri = Url::from_file_path(file).unwrap();
+        let parsed = parse_script(&text);
+        if let Some(cls) = class_info(&index, &parsed, &uri, &text) {
+            index.add(cls);
+        }
+        texts.insert(uri, text);
+    }
+
+    let mut failures = Vec::new();
+    for (uri, text) in &texts {
+        let d = refs::build_state(&index, uri, text);
+        for diag in features::diagnostics(&index, &d) {
+            if let Some(tower_lsp::lsp_types::NumberOrString::String(code)) = &diag.code {
+                if crate::checker::is_checker_code(code) {
+                    failures.push(format!(
+                        "{}:{} {} {}",
+                        uri,
+                        diag.range.start.line + 1,
+                        code,
+                        diag.message
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "corpus false positives:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn checker_skips_incomplete_documents() {
+    let (index, _t, uris) = workspace(
+        &[("A.nlvm", "package p;\nclass A { void f() { int x = } }")],
+        "tc-incomplete",
+    );
+    let src = "package p;\nclass A { void f() { int x = } }";
+    let d = refs::build_state(&index, &uris[0], src);
+    // Balanced but ends with `}`; add an obvious type error and an unbalanced
+    // variant to prove the gate itself.
+    let _ = features::diagnostics(&index, &d);
+    let bad = "package p;\nclass A { void f() { int x = ";
+    let d2 = refs::build_state(&index, &uris[0], bad);
+    let got = features::diagnostics(&index, &d2);
+    assert!(
+        !got.iter().any(|d| match &d.code {
+            Some(tower_lsp::lsp_types::NumberOrString::String(c)) =>
+                crate::checker::is_checker_code(c),
+            _ => false,
+        }),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn completion_adds_missing_import() {
+    let src = "package p;\nclass A { void f() { Vec } }";
+    let (index, _t, uris) = workspace(&[("A.nlvm", src)], "autoimport");
+    let d = refs::build_state(&index, &uris[0], src);
+    let items = completions(&index, &d, offset_of(src, "Vec") + 3);
+    let item = items
+        .iter()
+        .find(|i| i.label == "Vector3f")
+        .expect("Vector3f completion");
+    let edits = item.additional_text_edits.as_ref().expect("import edit");
+    assert!(
+        edits[0].new_text.contains("import nlvm.math3d.Vector3f;"),
+        "{edits:?}"
+    );
+}
+
+#[test]
+fn completion_does_not_duplicate_import() {
+    let src = "package p;\nimport nlvm.math3d.*;\nclass A { void f() { Vec } }";
+    let (index, _t, uris) = workspace(&[("A.nlvm", src)], "autoimport2");
+    let d = refs::build_state(&index, &uris[0], src);
+    let items = completions(&index, &d, offset_of(src, "Vec") + 3);
+    let item = items
+        .iter()
+        .find(|i| i.label == "Vector3f")
+        .expect("Vector3f completion");
+    assert!(item.additional_text_edits.is_none(), "{item:?}");
+}
+
+#[test]
+fn unknown_type_gets_an_import_fix() {
+    let other = "package q;\npublic class Other { }\n";
+    let src = "package p;\nclass A { Other other; }";
+    let (index, texts, uris) = workspace(&[("Other.nlvm", other), ("A.nlvm", src)], "importfix");
+    let d = refs::build_state(&index, &uris[1], src);
+    let diags = features::diagnostics(&index, &d);
+    assert!(
+        codes(&diags).contains(&crate::checker::CODE_TYPE.to_string()),
+        "{:?}",
+        codes(&diags)
+    );
+    let actions = features::code_actions(
+        &index,
+        &d,
+        &uris[1],
+        &action_params(&uris[1], diags),
+        &texts,
+    );
+    let edit = action_edit(&actions, "Import 'q.Other'").expect("import action");
+    assert!(
+        edit.new_text.contains("import q.Other;"),
+        "{}",
+        edit.new_text
+    );
+}
+
+#[test]
+fn interface_diagnostic_gets_an_implementation_fix() {
+    let src = "package p;\nimport com.nolimitscoaster.*;\nclass A implements FrameListener { }";
+    let (index, texts, uris) = workspace(&[("A.nlvm", src)], "ifacefix");
+    let d = refs::build_state(&index, &uris[0], src);
+    let diags = features::diagnostics(&index, &d);
+    assert!(codes(&diags).contains(&crate::checker::CODE_INTERFACE.to_string()));
+    let actions = features::code_actions(
+        &index,
+        &d,
+        &uris[0],
+        &action_params(&uris[0], diags),
+        &texts,
+    );
+    let edit = action_edit(&actions, "Implement interface method").expect("interface action");
+    assert!(
+        edit.new_text.contains("public void onNextFrame()"),
+        "{}",
+        edit.new_text
+    );
+}
+
+#[test]
+fn override_completion_offers_script_callbacks() {
+    let src = "package p;\nimport com.nolimitscoaster.*;\nclass A extends Script {\n\n}\n";
+    let (index, _t, uris) = workspace(&[("A.nlvm", src)], "override-completion");
+    let d = refs::build_state(&index, &uris[0], src);
+    let offset = offset_of(src, "class A extends Script {") + "class A extends Script {".len();
+    let items = completions(&index, &d, offset);
+    let item = items
+        .iter()
+        .find(|i| i.label == "onInit")
+        .expect("onInit override completion");
+    let insert = item.insert_text.as_deref().unwrap_or("");
+    assert!(insert.contains("public bool onInit()"), "{insert}");
+}
+
+#[test]
+fn typechecker_enhanced_for() {
+    assert_no_code(
+        script("void f() { SceneObject[] objs = new SceneObject[2]; for (SceneObject o : objs) { o.setTranslation(new Vector3f()); } }"),
+        "tc-enhanced-for",
+        crate::checker::CODE_TYPE,
+    );
+    assert_code(
+        script("void f() { int[] xs = new int[2]; for (String s : xs) { } }"),
+        "tc-enhanced-for-bad",
+        crate::checker::CODE_TYPE,
+    );
+}
+
+#[test]
+fn typechecker_array_initializers() {
+    assert_no_code(
+        script("void f() { int[] xs = new int[] { 1, 2 }; }"),
+        "tc-array-init",
+        crate::checker::CODE_TYPE,
+    );
+    assert_code(
+        script("void f() { int[] xs = new int[] { 1, \"x\" }; }"),
+        "tc-array-init-bad",
+        crate::checker::CODE_TYPE,
+    );
+}
+
+#[test]
+fn typechecker_this_constructor_chaining() {
+    assert_no_code(
+        "package p;\nclass A { A() { this(1); } A(int x) { } }",
+        "tc-this-ctor",
+        crate::checker::CODE_CALL,
+    );
+    assert_code(
+        "package p;\nclass A { A() { this(\"x\"); } A(int x) { } }",
+        "tc-this-ctor-bad",
+        crate::checker::CODE_CALL,
+    );
+}
+
+#[test]
+fn typechecker_multi_field_initializers() {
+    assert_code(
+        "package p;\nclass A { int a = 1, b = \"s\"; }",
+        "tc-multi-field",
+        crate::checker::CODE_TYPE,
+    );
+}

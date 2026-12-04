@@ -18,9 +18,11 @@ mod workspace;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
+use notify::Watcher;
 use tokio::sync::RwLock;
 use tower_lsp::lsp_types::request::{
     GotoImplementationParams, GotoImplementationResponse, GotoTypeDefinitionParams,
@@ -33,18 +35,85 @@ use crate::api::ApiIndex;
 use crate::features::DocState;
 use crate::parser::parse_script;
 
+#[derive(Debug, Clone)]
+struct Settings {
+    tips: bool,
+    type_checking: crate::checker::TypeChecking,
+    ignored: HashSet<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            tips: true,
+            type_checking: crate::checker::TypeChecking::Errors,
+            ignored: HashSet::new(),
+        }
+    }
+}
+
+impl Settings {
+    fn from_value(value: Option<&serde_json::Value>, base: &Settings) -> Self {
+        let mut settings = base.clone();
+        let diagnostics = value
+            .and_then(|v| v.get("nl2"))
+            .and_then(|v| v.get("diagnostics"));
+
+        if let Some(tips) = diagnostics
+            .and_then(|d| d.get("tips"))
+            .and_then(|v| v.as_bool())
+        {
+            settings.tips = tips;
+        } else if let Some(tips) = value
+            .and_then(|v| v.get("diagnosticsTips"))
+            .and_then(|v| v.as_bool())
+        {
+            settings.tips = tips;
+        }
+
+        if let Some(mode) = diagnostics
+            .and_then(|d| d.get("typeChecking"))
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                value
+                    .and_then(|v| v.get("typeChecking"))
+                    .and_then(|v| v.as_str())
+            })
+            .and_then(crate::checker::TypeChecking::parse)
+        {
+            settings.type_checking = mode;
+        }
+
+        if let Some(ignored) = diagnostics
+            .and_then(|d| d.get("ignore"))
+            .and_then(|v| v.as_array())
+            .or_else(|| {
+                value
+                    .and_then(|v| v.get("ignoredCodes"))
+                    .and_then(|v| v.as_array())
+            })
+        {
+            settings.ignored = ignored
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+        }
+        settings
+    }
+}
+
 struct State {
     api: ApiIndex,
     docs: HashMap<Url, DocState>,
     /// Text of every indexed file, used for references/rename.
     texts: HashMap<Url, String>,
-    /// Whether the performance/style hints are published.
-    tips_enabled: bool,
+    settings: Settings,
 }
 
 struct Backend {
     client: Client,
-    state: RwLock<State>,
+    state: Arc<RwLock<State>>,
+    watcher: Mutex<Option<notify::RecommendedWatcher>>,
 }
 
 fn collect_nlvm_files(root: &Path) -> Vec<PathBuf> {
@@ -80,16 +149,81 @@ impl Backend {
         let classes = api::parse_api(include_str!("../../../data/api.json"));
         Self {
             client,
-            state: RwLock::new(State {
+            state: Arc::new(RwLock::new(State {
                 api: ApiIndex::new(classes),
                 docs: HashMap::new(),
                 texts: HashMap::new(),
-                tips_enabled: true,
-            }),
+                settings: Settings::default(),
+            })),
+            watcher: Mutex::new(None),
         }
     }
 
+    fn start_watcher(&self, roots: &[PathBuf]) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut watcher = match notify::recommended_watcher(move |result| {
+            let _ = tx.send(result);
+        }) {
+            Ok(watcher) => watcher,
+            Err(error) => {
+                let client = self.client.clone();
+                tokio::spawn(async move {
+                    let _ = client
+                        .log_message(
+                            MessageType::WARNING,
+                            format!("File watching unavailable: {error}"),
+                        )
+                        .await;
+                });
+                return;
+            }
+        };
+        for root in roots {
+            let _ = watcher.watch(root, notify::RecursiveMode::Recursive);
+        }
+        if let Ok(mut guard) = self.watcher.lock() {
+            *guard = Some(watcher);
+        }
+
+        let state = self.state.clone();
+        tokio::task::spawn_blocking(move || {
+            for result in rx {
+                let event = match result {
+                    Ok(event) => event,
+                    Err(_) => continue,
+                };
+                for path in event.paths {
+                    if path.extension().and_then(|e| e.to_str()) != Some("nlvm") {
+                        continue;
+                    }
+                    let uri = match Url::from_file_path(&path) {
+                        Ok(uri) => uri,
+                        Err(_) => continue,
+                    };
+                    if matches!(event.kind, notify::EventKind::Remove(_)) {
+                        let mut state = state.blocking_write();
+                        state.api.remove_by_uri(&uri);
+                        state.texts.remove(&uri);
+                        continue;
+                    }
+                    let text = match std::fs::read_to_string(&path) {
+                        Ok(text) => text,
+                        Err(_) => continue,
+                    };
+                    let parsed = parse_script(&text);
+                    let mut state = state.blocking_write();
+                    state.texts.insert(uri.clone(), text.clone());
+                    if let Some(cls) = workspace::class_info(&state.api, &parsed, &uri, &text) {
+                        state.api.add(cls);
+                    }
+                }
+            }
+        });
+    }
+
     async fn index_workspace_roots(&self, roots: Vec<PathBuf>) {
+        let started = std::time::Instant::now();
+        let mut indexed = 0usize;
         for root in roots {
             for file in collect_nlvm_files(&root) {
                 let text = match std::fs::read_to_string(&file) {
@@ -107,8 +241,18 @@ impl Backend {
                 if let Some(cls) = cls {
                     state.api.add(cls);
                 }
+                indexed += 1;
             }
         }
+        self.client
+            .log_message(
+                MessageType::INFO,
+                format!(
+                    "Indexed {indexed} NLVM file(s) in {} ms",
+                    started.elapsed().as_millis()
+                ),
+            )
+            .await;
     }
 }
 
@@ -123,16 +267,12 @@ impl LanguageServer for Backend {
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::temp_dir().join("nlvm-lsp"));
 
-        let tips = params
-            .initialization_options
-            .as_ref()
-            .and_then(|v| v.get("diagnosticsTips"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
+        let settings =
+            Settings::from_value(params.initialization_options.as_ref(), &Settings::default());
 
         {
             let mut state = self.state.write().await;
-            state.tips_enabled = tips;
+            state.settings = settings;
             let _ = docs::write_api_stubs(&mut state.api, &storage.join("api-stubs"));
         }
 
@@ -148,7 +288,8 @@ impl LanguageServer for Backend {
                 roots.push(path);
             }
         }
-        self.index_workspace_roots(roots).await;
+        self.index_workspace_roots(roots.clone()).await;
+        self.start_watcher(&roots);
 
         Ok(InitializeResult {
             capabilities: ServerCapabilities {
@@ -236,29 +377,21 @@ impl LanguageServer for Backend {
     }
 
     async fn did_change_configuration(&self, params: DidChangeConfigurationParams) {
-        let tips = params
-            .settings
-            .get("nl2")
-            .and_then(|v| v.get("diagnostics"))
-            .and_then(|v| v.get("tips"))
-            .and_then(|v| v.as_bool())
-            .or_else(|| {
-                params
-                    .settings
-                    .get("diagnosticsTips")
-                    .and_then(|v| v.as_bool())
-            })
-            .unwrap_or(true);
-
         let mut state = self.state.write().await;
-        state.tips_enabled = tips;
+        let settings = Settings::from_value(Some(&params.settings), &state.settings);
+        state.settings = settings.clone();
         let State { api, docs, .. } = &mut *state;
         let updates: Vec<(Url, Vec<Diagnostic>)> = docs
             .iter()
             .map(|(uri, doc)| {
                 (
                     uri.clone(),
-                    filter_tips(features::diagnostics(api, doc), tips),
+                    crate::checker::filter_diagnostics(
+                        features::diagnostics(api, doc),
+                        settings.tips,
+                        settings.type_checking,
+                        &settings.ignored,
+                    ),
                 )
             })
             .collect();
@@ -278,7 +411,22 @@ impl LanguageServer for Backend {
                 roots.push(path);
             }
         }
-        self.index_workspace_roots(roots).await;
+        self.index_workspace_roots(roots.clone()).await;
+
+        if let Ok(mut guard) = self.watcher.lock() {
+            if let Some(watcher) = guard.as_mut() {
+                for folder in &params.event.added {
+                    if let Ok(path) = folder.uri.to_file_path() {
+                        let _ = watcher.watch(&path, notify::RecursiveMode::Recursive);
+                    }
+                }
+                for folder in &params.event.removed {
+                    if let Ok(path) = folder.uri.to_file_path() {
+                        let _ = watcher.unwatch(&path);
+                    }
+                }
+            }
+        }
 
         if params.event.removed.is_empty() {
             return;
@@ -310,7 +458,12 @@ impl LanguageServer for Backend {
             state.api.add(cls.clone());
         }
         let doc = DocState::new(text, parsed, cls);
-        let diagnostics = filter_tips(features::diagnostics(&state.api, &doc), state.tips_enabled);
+        let diagnostics = crate::checker::filter_diagnostics(
+            features::diagnostics(&state.api, &doc),
+            state.settings.tips,
+            state.settings.type_checking,
+            &state.settings.ignored,
+        );
         state.texts.insert(uri.clone(), doc.text.clone());
         state.docs.insert(uri.clone(), doc);
         drop(state);
@@ -327,7 +480,7 @@ impl LanguageServer for Backend {
             api,
             docs,
             texts,
-            tips_enabled,
+            settings,
         } = &mut *state;
 
         let text = {
@@ -354,7 +507,12 @@ impl LanguageServer for Backend {
             api.add(cls.clone());
         }
         let doc = DocState::new(text, parsed, cls);
-        let diagnostics = filter_tips(features::diagnostics(api, &doc), *tips_enabled);
+        let diagnostics = crate::checker::filter_diagnostics(
+            features::diagnostics(api, &doc),
+            settings.tips,
+            settings.type_checking,
+            &settings.ignored,
+        );
         texts.insert(uri.clone(), doc.text.clone());
         docs.insert(uri.clone(), doc);
         drop(state);
@@ -787,17 +945,4 @@ async fn main() {
     let stdout = tokio::io::stdout();
     let (service, socket) = LspService::new(Backend::new);
     Server::new(stdin, stdout, socket).serve(service).await;
-}
-
-fn filter_tips(diagnostics: Vec<Diagnostic>, enabled: bool) -> Vec<Diagnostic> {
-    if enabled {
-        return diagnostics;
-    }
-    diagnostics
-        .into_iter()
-        .filter(|d| match &d.code {
-            Some(NumberOrString::String(code)) => !tips::is_tip_code(code),
-            _ => true,
-        })
-        .collect()
 }

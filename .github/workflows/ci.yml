@@ -3,8 +3,24 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "editors/**"
+      - "LICENSE"
+      - ".gitignore"
+      - ".vscodeignore"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "editors/**"
+      - "LICENSE"
+      - ".gitignore"
+      - ".vscodeignore"
   workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   rust:
@@ -27,10 +43,13 @@ jobs:
       - run: node tests/lsp-deep.mjs
       - run: node tests/lsp-nav.mjs
       - run: node tests/lsp-types.mjs
+      - run: node tests/lsp-settings.mjs
+      - run: node tests/lsp-watch.mjs
       - run: node tests/lsp-large.mjs
       - run: node tests/lsp-minimal.mjs
 
   vscode:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

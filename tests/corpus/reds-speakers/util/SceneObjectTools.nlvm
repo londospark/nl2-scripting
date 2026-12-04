@@ -1,0 +1,26 @@
+// Clean-room stub for the corpus.
+//
+// RedsSpeaker.nlvm imports util.SceneObjectTools, whose original file is
+// GPLv3 and therefore is NOT included in this MIT repository. This stub has
+// the same public signatures so the corpus can be type-checked.
+
+package util;
+
+import com.nolimitscoaster.Simulator;
+import com.nolimitscoaster.SceneObject;
+import com.nolimitscoaster.SceneObjectElement;
+import com.nolimitscoaster.SceneObjectLight;
+
+public class SceneObjectTools {
+    public static SceneObject getSceneObjectForEntityId(Simulator sim, int id, String scriptName) {
+        return sim.getSceneObjectForEntityId(id);
+    }
+
+    public static SceneObjectElement getElementForName(SceneObject sco, String elementName, String scriptName) {
+        return sco.getElementForName(elementName);
+    }
+
+    public static SceneObjectLight getLightForName(SceneObject sco, String lightName, String scriptName) {
+        return sco.getLightForName(lightName);
+    }
+}

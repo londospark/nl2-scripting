@@ -64,6 +64,8 @@ jobs:
           - target: win32-x64
             asset: nlvm-lsp-x86_64-pc-windows-msvc.exe
     runs-on: ubuntu-latest
+    env:
+      OVSX_TOKEN: ${{ secrets.OVSX_TOKEN }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -78,6 +80,12 @@ jobs:
           path: dist
       - name: Package platform VSIX
         run: NLVM_LSP_BIN="dist/${{ matrix.asset }}" node tools/package-vsix.mjs --target ${{ matrix.target }}
+      - name: Publish to Open VSX
+        if: env.OVSX_TOKEN != ''
+        run: |
+          for f in *.vsix; do
+            npx --yes ovsx publish "$f" -p "$OVSX_TOKEN"
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: vsix-${{ matrix.target }}

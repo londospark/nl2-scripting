@@ -9,6 +9,8 @@ test:
 	node tests/lsp-deep.mjs
 	node tests/lsp-nav.mjs
 	node tests/lsp-types.mjs
+	node tests/lsp-settings.mjs
+	node tests/lsp-watch.mjs
 	node tests/lsp-large.mjs
 	node tests/lsp-minimal.mjs
 

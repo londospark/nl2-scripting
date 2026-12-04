@@ -382,7 +382,10 @@ impl ApiIndex {
                 }
             }
         }
-        fqns.first().and_then(|fqn| self.by_fqn.get(fqn).cloned())
+        // No arbitrary-package fallback: a simple name from another package
+        // requires an import (or the same package). This keeps unknown-type
+        // diagnostics and the import fix honest.
+        None
     }
 
     pub fn resolve_class(&self, name: &str, pkg: &str, imports: &[String]) -> Option<ClassInfo> {

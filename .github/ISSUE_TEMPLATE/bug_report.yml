@@ -1,0 +1,50 @@
+name: Bug report
+description: Something in the language server or an editor integration is wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please include a minimal `.nlvm` snippet and the
+        diagnostics you expected versus what you got.
+  - type: dropdown
+    id: editor
+    attributes:
+      label: Editor
+      options:
+        - VS Code / Cursor
+        - Neovim
+        - Helix
+        - Zed
+        - Sublime Text
+        - Emacs
+        - Other / CLI
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release tag, VSIX version, or commit.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: A short script and the steps to trigger the problem.
+      render: java
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Output → NoLimits 2 Scripting, or the LSP trace.
+      render: text

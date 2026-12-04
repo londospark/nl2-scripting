@@ -262,10 +262,20 @@ pub fn find_references(
         Target::Local { uri, .. } => Some(uri.clone()),
         _ => None,
     };
+    let needle = match target {
+        Target::Member { name, .. } => Some(name.as_str()),
+        Target::Class { fqn } => Some(fqn.rsplit('.').next().unwrap_or(fqn)),
+        Target::Local { .. } => None,
+    };
 
     for (uri, text) in texts {
         if let Some(only) = &local_uri {
             if only != uri {
+                continue;
+            }
+        }
+        if let Some(needle) = needle {
+            if !text.contains(needle) {
                 continue;
             }
         }

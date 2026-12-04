@@ -2,7 +2,7 @@
   "name": "nl2-scripting",
   "displayName": "NoLimits 2 Scripting",
   "description": "NLVM language support for NoLimits 2: completion, hover docs, signature help, go-to-definition, semantic highlighting and diagnostics for the full scripting API.",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "publisher": "londo",
   "license": "MIT",
   "private": true,
@@ -82,6 +82,24 @@
           "type": "boolean",
           "default": true,
           "description": "Show the performance/style hints from the NoLimits 2 tips page."
+        },
+        "nl2.diagnostics.typeChecking": {
+          "type": "string",
+          "enum": [
+            "off",
+            "warnings",
+            "errors"
+          ],
+          "default": "errors",
+          "description": "How semantic checker diagnostics are published. 'warnings' keeps them visible without error squiggles; 'off' disables them."
+        },
+        "nl2.diagnostics.ignore": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Diagnostic codes to ignore, for example \"nlvm-static-method\" or \"nlvm-type\"."
         }
       }
     }
@@ -92,7 +110,7 @@
     "typecheck": "tsc --noEmit",
     "package": "npm run build && vsce package --no-dependencies --allow-missing-repository",
     "test:unit": "cargo test -p nlvm-lsp",
-    "test:lsp": "node tests/lsp-smoke.mjs && node tests/lsp-deep.mjs && node tests/lsp-nav.mjs && node tests/lsp-types.mjs && node tests/lsp-large.mjs && node tests/lsp-minimal.mjs",
+    "test:lsp": "node tests/lsp-smoke.mjs && node tests/lsp-deep.mjs && node tests/lsp-nav.mjs && node tests/lsp-types.mjs && node tests/lsp-settings.mjs && node tests/lsp-watch.mjs && node tests/lsp-large.mjs && node tests/lsp-minimal.mjs",
     "test": "npm run test:unit && npm run test:lsp",
     "bench": "node tests/bench.mjs",
     "package:bundled": "npm run build && node tools/package-vsix.mjs"

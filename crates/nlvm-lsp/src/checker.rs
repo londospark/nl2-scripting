@@ -25,6 +25,116 @@ pub const CODE_OVERRIDE: &str = "nlvm-override";
 pub const CODE_CONDITION: &str = "nlvm-condition";
 pub const CODE_INTERFACE: &str = "nlvm-interface";
 
+pub const CODES: &[&str] = &[
+    CODE_TYPE,
+    CODE_CALL,
+    CODE_UNDEFINED,
+    CODE_RETURN,
+    CODE_ACCESS,
+    CODE_DUPLICATE,
+    CODE_ABSTRACT,
+    CODE_OVERRIDE,
+    CODE_CONDITION,
+    CODE_INTERFACE,
+];
+
+pub fn is_checker_code(code: &str) -> bool {
+    CODES.contains(&code)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeChecking {
+    Off,
+    Warnings,
+    Errors,
+}
+
+impl TypeChecking {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "off" => Some(Self::Off),
+            "warnings" => Some(Self::Warnings),
+            "errors" => Some(Self::Errors),
+            _ => None,
+        }
+    }
+}
+
+/// Apply user settings to a complete diagnostic set.
+pub fn filter_diagnostics(
+    diagnostics: Vec<Diagnostic>,
+    tips: bool,
+    type_checking: TypeChecking,
+    ignored: &HashSet<String>,
+) -> Vec<Diagnostic> {
+    diagnostics
+        .into_iter()
+        .filter_map(|mut diag| {
+            let code = match &diag.code {
+                Some(NumberOrString::String(code)) => code.clone(),
+                _ => return Some(diag),
+            };
+            if ignored.contains(&code) {
+                return None;
+            }
+            if crate::tips::is_tip_code(&code) {
+                return if tips { Some(diag) } else { None };
+            }
+            if is_checker_code(&code) {
+                match type_checking {
+                    TypeChecking::Off => return None,
+                    TypeChecking::Warnings => {
+                        diag.severity = Some(DiagnosticSeverity::WARNING);
+                    }
+                    TypeChecking::Errors => {}
+                }
+            }
+            Some(diag)
+        })
+        .collect()
+}
+
+/// Skip semantic checks while a document is syntactically incomplete, so
+/// diagnostics do not flicker on every keystroke.
+pub fn syntax_complete(doc: &DocState) -> bool {
+    let mut braces = 0i32;
+    let mut parens = 0i32;
+    let mut brackets = 0i32;
+    for token in &doc.parsed.tokens {
+        match token.text.as_str() {
+            "{" => braces += 1,
+            "}" => {
+                braces -= 1;
+                if braces < 0 {
+                    return false;
+                }
+            }
+            "(" => parens += 1,
+            ")" => {
+                parens -= 1;
+                if parens < 0 {
+                    return false;
+                }
+            }
+            "[" => brackets += 1,
+            "]" => {
+                brackets -= 1;
+                if brackets < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    if braces != 0 || parens != 0 || brackets != 0 {
+        return false;
+    }
+    match doc.parsed.tokens.last() {
+        Some(t) => t.text == ";" || t.text == "}",
+        None => true,
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Var {
     ty: TypeRef,
@@ -52,6 +162,9 @@ struct Checker<'a> {
 }
 
 pub fn check(index: &ApiIndex, doc: &DocState) -> Vec<Diagnostic> {
+    if !syntax_complete(doc) {
+        return Vec::new();
+    }
     let cls = match &doc.cls {
         Some(c) => c.clone(),
         None => return Vec::new(),
@@ -472,6 +585,66 @@ impl<'a> Checker<'a> {
         self.bump();
         self.scopes.push(HashMap::new());
 
+        // Enhanced for: `for (Type x : values)`
+        if let Some((ty, next)) = parse_type_at(self.tokens(), self.pos) {
+            let is_enhanced = self
+                .tokens()
+                .get(next)
+                .map(|t| t.kind == TokenKind::Ident)
+                .unwrap_or(false)
+                && self.tokens().get(next + 1).map(|t| t.text.as_str()) == Some(":");
+            if is_enhanced {
+                let ty = self.resolve_ty(&ty, self.tokens()[next].start, self.tokens()[next].end);
+                self.pos = next;
+                let name = self.bump().unwrap();
+                if let Some(scope) = self.scopes.last_mut() {
+                    scope.insert(name.text.clone(), Var { ty: ty.clone() });
+                }
+                if self.at(":") {
+                    self.bump();
+                }
+                let iterable = self.expression(0);
+                let element = if iterable.ty.array_dims > 0 {
+                    TypeRef {
+                        raw: split_array(&iterable.ty.raw).0,
+                        cls: iterable.ty.cls.clone(),
+                        array_dims: iterable.ty.array_dims - 1,
+                    }
+                } else {
+                    if iterable.ty.raw != "?" {
+                        self.error(
+                            self.prev_start(),
+                            self.prev_end(),
+                            CODE_TYPE,
+                            "Enhanced for requires an array.".into(),
+                        );
+                    }
+                    self.unknown()
+                };
+                if !self.assignable(&element, &ty) {
+                    self.error(
+                        name.start,
+                        name.end,
+                        CODE_TYPE,
+                        format!(
+                            "Cannot iterate `{}` into `{}`.",
+                            self.display(&element),
+                            self.display(&ty)
+                        ),
+                    );
+                }
+                self.skip_until(")");
+                if self.at(")") {
+                    self.bump();
+                }
+                self.loop_depth += 1;
+                self.statement();
+                self.loop_depth -= 1;
+                self.scopes.pop();
+                return;
+            }
+        }
+
         if !self.at(";") {
             if let Some((ty, next)) = parse_type_at(self.tokens(), self.pos) {
                 if self
@@ -839,6 +1012,10 @@ impl<'a> Checker<'a> {
                         "`this` cannot be used in a static method.".into(),
                     );
                 }
+                if self.at("(") {
+                    let current = self.current.clone();
+                    self.constructor_call(&current, false);
+                }
                 Expr {
                     ty: TypeRef {
                         raw: self.current.fqn.clone(),
@@ -865,7 +1042,7 @@ impl<'a> Checker<'a> {
                     .and_then(|p| self.index.by_fqn(p).cloned())
                     .unwrap_or_else(|| self.current.clone());
                 if self.at("(") {
-                    self.constructor_call(&parent);
+                    self.constructor_call(&parent, false);
                 }
                 Expr {
                     ty: TypeRef {
@@ -1023,9 +1200,11 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn constructor_call(&mut self, cls: &ClassInfo) -> Expr {
+    fn constructor_call(&mut self, cls: &ClassInfo, check_abstract: bool) -> Expr {
         let args = self.arguments();
-        if cls.kind == "interface" || cls.modifiers.iter().any(|m| m == "abstract") {
+        if check_abstract
+            && (cls.kind == "interface" || cls.modifiers.iter().any(|m| m == "abstract"))
+        {
             self.error(
                 self.prev_start(),
                 self.prev_end(),
@@ -1073,6 +1252,42 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn array_initializer(&mut self, array: &TypeRef) {
+        if !self.at("{") {
+            return;
+        }
+        self.bump();
+        let element = TypeRef {
+            raw: split_array(&array.raw).0,
+            cls: array.cls.clone(),
+            array_dims: array.array_dims.saturating_sub(1),
+        };
+        while !self.at("}") {
+            let value = self.expression(0);
+            if !self.assignable(&value.ty, &element) {
+                self.error(
+                    self.prev_start(),
+                    self.prev_end(),
+                    CODE_TYPE,
+                    format!(
+                        "Array initializer expects `{}`, got `{}`.",
+                        self.display(&element),
+                        self.display(&value.ty)
+                    ),
+                );
+            }
+            if self.at(",") {
+                self.bump();
+                continue;
+            }
+            break;
+        }
+        self.skip_until("}");
+        if self.at("}") {
+            self.bump();
+        }
+    }
+
     fn new_expression(&mut self) -> Expr {
         self.bump();
         let (ty, next) = match parse_type_at(self.tokens(), self.pos) {
@@ -1086,6 +1301,14 @@ impl<'a> Checker<'a> {
         };
         self.pos = next;
         let mut resolved = self.resolve_ty(&ty, self.prev_start(), self.prev_end());
+
+        if self.at("{") && resolved.array_dims > 0 {
+            self.array_initializer(&resolved);
+            return Expr {
+                ty: resolved,
+                is_type: false,
+            };
+        }
 
         if self.at("[") {
             let mut dims = 0;
@@ -1111,6 +1334,7 @@ impl<'a> Checker<'a> {
                 dims += 1;
             }
             resolved.array_dims += dims;
+            self.array_initializer(&resolved);
             return Expr {
                 ty: resolved,
                 is_type: false,
@@ -1119,7 +1343,7 @@ impl<'a> Checker<'a> {
 
         if self.at("(") {
             let cls = resolved.cls.clone().unwrap_or_else(|| self.current.clone());
-            let _ = self.constructor_call(&cls);
+            let _ = self.constructor_call(&cls, true);
         } else {
             self.error(
                 self.prev_start(),
@@ -1315,6 +1539,9 @@ impl<'a> Checker<'a> {
         let resolved = self.index.resolve_type(ty, &self.ctx());
         if resolved.cls.is_none() {
             self.warning(start, end, CODE_TYPE, format!("Unknown type `{}`.", base));
+            if let Some(last) = self.out.last_mut() {
+                last.data = Some(serde_json::json!({ "unknownType": base }));
+            }
         }
         resolved
     }
@@ -1894,6 +2121,12 @@ impl<'a> Checker<'a> {
                             self.current.name, ancestor.name, m.name
                         ),
                     );
+                    if let Some(last) = self.out.last_mut() {
+                        last.data = Some(serde_json::json!({
+                            "interface": ancestor.fqn,
+                            "method": m.name,
+                        }));
+                    }
                 }
             }
         }

@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest a language, editor or API improvement.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do that is currently hard?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What should the server or editor integration do?
+    validations:
+      required: true
+  - type: input
+    id: editor
+    attributes:
+      label: Editor(s)

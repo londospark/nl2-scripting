@@ -39,8 +39,13 @@ function serverOptions(context: ExtensionContext): ServerOptions {
   };
 }
 
-function tipsEnabled(): boolean {
-  return workspace.getConfiguration("nl2.diagnostics").get<boolean>("tips", true);
+function diagnosticsSettings() {
+  const config = workspace.getConfiguration("nl2.diagnostics");
+  return {
+    tips: config.get<boolean>("tips", true),
+    typeChecking: config.get<string>("typeChecking", "errors"),
+    ignore: config.get<string[]>("ignore", []),
+  };
 }
 
 function clientOptions(context: ExtensionContext): LanguageClientOptions {
@@ -51,7 +56,9 @@ function clientOptions(context: ExtensionContext): LanguageClientOptions {
     ],
     initializationOptions: {
       storagePath: context.globalStorageUri.fsPath,
-      diagnosticsTips: tipsEnabled(),
+      diagnosticsTips: diagnosticsSettings().tips,
+      typeChecking: diagnosticsSettings().typeChecking,
+      ignoredCodes: diagnosticsSettings().ignore,
     },
     synchronize: {
       fileEvents: workspace.createFileSystemWatcher("**/*.nlvm"),
@@ -71,11 +78,24 @@ export function activate(context: ExtensionContext): void {
 
   context.subscriptions.push(
     workspace.onDidChangeConfiguration((event) => {
-      if (!event.affectsConfiguration("nl2.diagnostics.tips")) {
+      if (
+        !event.affectsConfiguration("nl2.diagnostics.tips") &&
+        !event.affectsConfiguration("nl2.diagnostics.typeChecking") &&
+        !event.affectsConfiguration("nl2.diagnostics.ignore")
+      ) {
         return;
       }
+      const settings = diagnosticsSettings();
       void client?.sendNotification("workspace/didChangeConfiguration", {
-        settings: { nl2: { diagnostics: { tips: tipsEnabled() } } },
+        settings: {
+          nl2: {
+            diagnostics: {
+              tips: settings.tips,
+              typeChecking: settings.typeChecking,
+              ignore: settings.ignore,
+            },
+          },
+        },
       });
     }),
     commands.registerCommand("nl2.openApiReference", () => {

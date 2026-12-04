@@ -171,13 +171,48 @@ fn member_item(group: &Group) -> CompletionItem {
     }
 }
 
-fn class_item(cls: &ClassInfo) -> CompletionItem {
+fn import_edit(index: &ApiIndex, doc: &DocState, cls: &ClassInfo) -> Option<TextEdit> {
+    if cls.package.is_empty() || cls.package == "nlvm.lang" || cls.package == doc.parsed.package {
+        return None;
+    }
+    if doc
+        .parsed
+        .imports
+        .iter()
+        .any(|i| i == &cls.fqn || i == &format!("{}.*", cls.package))
+    {
+        return None;
+    }
+    let (offset, new_text) = if let Some((_, end)) = import_range(doc) {
+        (end, format!("\nimport {};", cls.fqn))
+    } else if let Some(i) = doc.parsed.tokens.iter().position(|t| t.text == "package") {
+        let mut j = i;
+        while j < doc.parsed.tokens.len() && doc.parsed.tokens[j].text != ";" {
+            j += 1;
+        }
+        let end = doc.parsed.tokens.get(j).map(|t| t.end).unwrap_or(0);
+        (end, format!("\nimport {};", cls.fqn))
+    } else {
+        (0, format!("import {};\n\n", cls.fqn))
+    };
+    let _ = index;
+    Some(TextEdit {
+        range: Range {
+            start: doc.lines.position(&doc.text, offset),
+            end: doc.lines.position(&doc.text, offset),
+        },
+        new_text,
+    })
+}
+
+fn class_item(cls: &ClassInfo, import: Option<TextEdit>) -> CompletionItem {
     CompletionItem {
         label: cls.name.clone(),
         kind: Some(CompletionItemKind::CLASS),
         detail: Some(cls.fqn.clone()),
         documentation: Some(Documentation::MarkupContent(md(class_markdown(cls)))),
         insert_text: Some(cls.name.clone()),
+        additional_text_edits: import.map(|edit| vec![edit]),
         sort_text: Some(format!("3{}", cls.name)),
         filter_text: Some(cls.name.clone()),
         ..Default::default()
@@ -238,7 +273,10 @@ pub fn completions(index: &ApiIndex, doc: &DocState, offset: usize) -> Vec<Compl
     }
 
     if matches!(prev_word(text, ws), Some("new" | "extends" | "implements")) {
-        return index.all().map(class_item).collect();
+        return index
+            .all()
+            .map(|cls| class_item(cls, import_edit(index, doc, cls)))
+            .collect();
     }
 
     let ctx = ClassCtx {
@@ -322,9 +360,23 @@ pub fn completions(index: &ApiIndex, doc: &DocState, offset: usize) -> Vec<Compl
         });
     }
 
+    let in_body = doc
+        .cls
+        .as_ref()
+        .map(|_| in_class_body(&doc.parsed, offset))
+        .unwrap_or(false);
+
     if let Some(cls) = &doc.cls {
-        let accessible: Vec<_> = index
-            .all_members(cls)
+        let members: Vec<(ClassInfo, MemberInfo)> = if in_body {
+            cls.fields
+                .iter()
+                .chain(cls.methods.iter())
+                .map(|m| (cls.clone(), m.clone()))
+                .collect()
+        } else {
+            index.all_members(cls)
+        };
+        let accessible: Vec<_> = members
             .into_iter()
             .filter(|(declaring, member)| index.is_accessible(declaring, member, Some(cls)))
             .collect();
@@ -354,11 +406,21 @@ pub fn completions(index: &ApiIndex, doc: &DocState, offset: usize) -> Vec<Compl
         }
     }
 
+    if let Some(cls) = &doc.cls {
+        if in_body {
+            for item in override_items(index, cls) {
+                if seen.insert(item.label.clone()) {
+                    items.push(item);
+                }
+            }
+        }
+    }
+
     for cls in index.all() {
         if !seen.insert(cls.name.clone()) {
             continue;
         }
-        items.push(class_item(cls));
+        items.push(class_item(cls, import_edit(index, doc, cls)));
     }
 
     for word in [
@@ -404,6 +466,104 @@ pub fn completions(index: &ApiIndex, doc: &DocState, offset: usize) -> Vec<Compl
         items.push(keyword_item(word));
     }
 
+    items
+}
+
+fn in_class_body(parsed: &ParsedScript, offset: usize) -> bool {
+    let idx = match token_index_at(&parsed.tokens, offset) {
+        Some(i) => i,
+        None => return false,
+    };
+    let mut depth = 0i32;
+    for token in parsed.tokens.iter().take(idx + 1) {
+        match token.text.as_str() {
+            "{" => depth += 1,
+            "}" => depth -= 1,
+            _ => {}
+        }
+    }
+    depth == 1
+}
+
+fn ancestor_classes(index: &ApiIndex, cls: &ClassInfo) -> Vec<ClassInfo> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut stack = Vec::new();
+    if let Some(parent) = &cls.extends {
+        stack.push(parent.clone());
+    }
+    stack.extend(cls.implements.clone());
+    while let Some(fqn) = stack.pop() {
+        if !seen.insert(fqn.clone()) {
+            continue;
+        }
+        if let Some(ancestor) = index.by_fqn(&fqn).cloned() {
+            if let Some(parent) = &ancestor.extends {
+                stack.push(parent.clone());
+            }
+            stack.extend(ancestor.implements.clone());
+            out.push(ancestor);
+        }
+    }
+    out
+}
+
+fn override_items(index: &ApiIndex, cls: &ClassInfo) -> Vec<CompletionItem> {
+    let mut items = Vec::new();
+    let mut own: HashSet<(String, usize)> = cls
+        .methods
+        .iter()
+        .map(|m| (m.name.clone(), m.params.len()))
+        .collect();
+
+    for ancestor in ancestor_classes(index, cls) {
+        if ancestor.fqn == "nlvm.lang.Object" {
+            continue;
+        }
+        for method in &ancestor.methods {
+            if method.is_static()
+                || method
+                    .modifiers
+                    .iter()
+                    .any(|m| m == "private" || m == "final")
+                || !own.insert((method.name.clone(), method.params.len()))
+            {
+                continue;
+            }
+            let ret = method.ty.clone().unwrap_or_else(|| "void".into());
+            let params = method
+                .params
+                .iter()
+                .map(|p| format!("{} {}", p.ty, p.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let body = match ret.as_str() {
+                "void" => "        $0\n".to_string(),
+                "bool" => "        $0\n        return false;\n".to_string(),
+                "byte" | "short" | "int" | "long" | "char" | "float" | "double" => {
+                    "        $0\n        return 0;\n".to_string()
+                }
+                _ => "        $0\n        return null;\n".to_string(),
+            };
+            items.push(CompletionItem {
+                label: method.name.clone(),
+                kind: Some(CompletionItemKind::METHOD),
+                detail: Some(format!("override from {}", ancestor.name)),
+                documentation: Some(Documentation::MarkupContent(md(member_markdown(
+                    method,
+                    Some(&ancestor),
+                )))),
+                insert_text: Some(format!(
+                    "public {} {}({}) {{\n{}}}",
+                    ret, method.name, params, body
+                )),
+                insert_text_format: Some(InsertTextFormat::SNIPPET),
+                sort_text: Some(format!("5override{}", method.name)),
+                filter_text: Some(method.name.clone()),
+                ..Default::default()
+            });
+        }
+    }
     items
 }
 
@@ -1270,6 +1430,31 @@ pub fn code_actions(
                     push_fix(&mut out, uri, diag, "Use Math.atan2".to_string(), edit);
                 }
             }
+            crate::checker::CODE_TYPE => {
+                if let Some(name) = diag
+                    .data
+                    .as_ref()
+                    .and_then(|d| d.get("unknownType"))
+                    .and_then(|v| v.as_str())
+                {
+                    if let Some(cls) = index.unique_by_name(name) {
+                        if let Some(edit) = import_edit(index, doc, &cls) {
+                            push_fix(&mut out, uri, diag, format!("Import '{}'", cls.fqn), edit);
+                        }
+                    }
+                }
+            }
+            crate::checker::CODE_INTERFACE => {
+                if let Some(edit) = interface_edit(index, doc, diag) {
+                    push_fix_preferred(
+                        &mut out,
+                        uri,
+                        diag,
+                        "Implement interface method".to_string(),
+                        edit,
+                    );
+                }
+            }
             crate::tips::CODE_SWITCH => {
                 if let Some(edit) = switch_edit(doc, diag.range) {
                     push_fix(&mut out, uri, diag, "Convert to switch".to_string(), edit);
@@ -1342,6 +1527,60 @@ fn push_fix(
     edit: TextEdit,
 ) {
     push_fix_edits(out, uri, diag, title, vec![edit]);
+}
+
+fn push_fix_preferred(
+    out: &mut Vec<CodeActionOrCommand>,
+    uri: &Url,
+    diag: &Diagnostic,
+    title: String,
+    edit: TextEdit,
+) {
+    push_fix_edits(out, uri, diag, title, vec![edit]);
+    if let Some(CodeActionOrCommand::CodeAction(action)) = out.last_mut() {
+        action.is_preferred = Some(true);
+    }
+}
+
+fn interface_edit(index: &ApiIndex, doc: &DocState, diag: &Diagnostic) -> Option<TextEdit> {
+    let iface_fqn = diag.data.as_ref()?.get("interface")?.as_str()?;
+    let method_name = diag.data.as_ref()?.get("method")?.as_str()?;
+    let iface = index.by_fqn(iface_fqn)?;
+    let method = iface.methods.iter().find(|m| m.name == method_name)?;
+    let ret = method.ty.clone().unwrap_or_else(|| "void".into());
+    let params = method
+        .params
+        .iter()
+        .map(|p| {
+            if p.name.is_empty() {
+                p.ty.clone()
+            } else {
+                format!("{} {}", p.ty, p.name)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let body = match ret.as_str() {
+        "void" => String::new(),
+        "bool" => "return false;".into(),
+        "byte" | "short" | "int" | "long" | "char" | "float" | "double" => "return 0;".into(),
+        _ => "return null;".into(),
+    };
+    let mut text = format!("\n    public {} {}({}) {{\n", ret, method.name, params);
+    if !body.is_empty() {
+        text.push_str(&format!("        {}\n", body));
+    }
+    text.push_str("    }\n");
+
+    let close = doc.parsed.tokens.get(doc.parsed.body_end)?;
+    let pos = doc.lines.position(&doc.text, close.start);
+    Some(TextEdit {
+        range: Range {
+            start: pos,
+            end: pos,
+        },
+        new_text: text,
+    })
 }
 
 fn suppress_edit(doc: &DocState, diag: &Diagnostic) -> TextEdit {

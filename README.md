@@ -21,7 +21,7 @@ cold start      5.6 ms        binary 3.33 MiB
 
 | Feature | Notes |
 | --- | --- |
-| Completion | Members after `.`, locals/params, class names, `import` packages, after `new` |
+| Completion | Members after `.`, locals/params, class names, `import` packages, after `new`, auto-imports for classes, override stubs from ancestors |
 | Hover | Full API docs, parameter descriptions, return values, `since`, link to the reference |
 | Signature help | Overloads, active parameter, nested calls and constructors |
 | Go to definition | Jumps into generated API stubs with the original docs |
@@ -33,14 +33,14 @@ cold start      5.6 ms        binary 3.33 MiB
 | Type hierarchy | Supertypes and subtypes (see the capability note below) |
 | Document highlights | Read/write occurrences of the symbol under the cursor |
 | Folding ranges | Classes, methods, blocks and multi-line comments |
-| Code actions | `bool` fix, `static`/`final` insertion, `Math.atan2`, move class to its own file, organize imports |
+| Code actions | `bool` fix, `static`/`final` insertion, `Math.atan2`, switch conversion, 32-bit width change, move class, organize/import fixes, implement interface methods, suppress hint |
 | Semantic highlighting | API classes/methods/fields distinguished from locals and user types |
 | Document/workspace symbols | Class, fields, methods; `Ctrl+T` for API classes |
 | Type checking | Undefined names, wrong argument types/counts, assignment/return mismatches, non-bool conditions, access violations, abstract instantiation, final overrides, interface completeness, arrays and operators |
 | Diagnostics | Language rules plus performance/style hints from the official tips page |
 | Access rules | `private`/`protected`/package-private members are filtered from completion and hover |
 | Doc comments | `/** ... */` on your classes, fields and methods appears in hover and completion |
-| Workspace index | Cross-file classes, inheritance and member resolution; folders can be added/removed at runtime |
+| Workspace index | Cross-file classes, inheritance and member resolution; folders can be added/removed at runtime; native file watching |
 
 Everything is derived from `data/api.json` (45 classes, 694 members) scraped
 from <https://nolimitscoaster.com/nolimits2/help/api/>.
@@ -105,6 +105,32 @@ needs at least one value-returning `return`, not a proof that every path
 returns. Suppression comments (`// nl2: ignore` or
 `// nl2: ignore nlvm-code`) work for any diagnostic.
 
+The checker is **skipped while a document is syntactically incomplete**
+(unbalanced braces/parens, or ending mid-expression), so diagnostics do not
+flicker on every keystroke. It handles enhanced `for (Type x : values)`,
+array initializers, `this(...)`/`super(...)` constructor chaining, multi-field
+initializers, overloads and abstract/final rules.
+
+### Settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `nl2.serverPath` | `nlvm-lsp` | Path to the executable, if not on `PATH` |
+| `nl2.diagnostics.tips` | `true` | Performance/style hints |
+| `nl2.diagnostics.typeChecking` | `errors` | `off`, `warnings` or `errors` |
+| `nl2.diagnostics.ignore` | `[]` | Diagnostic codes to ignore, e.g. `nlvm-type` |
+
+`// nl2: ignore-next-line` and `// nl2: ignore <code>` are also honoured, and
+the **Suppress this hint** action inserts the marker for you.
+
+### Auto-import and interface stubs
+
+Choosing a class completion from another package also adds the import. An
+unknown type offers **Import 'package.Class'**. An `implements SomeInterface`
+class missing methods offers **Implement interface method**, generating the
+correct signature and default return. At class-body level, completion offers
+overridable ancestor methods with a full stub.
+
 The **Organize imports** source action removes unused imports and adds missing
 unambiguous ones (for example `import nlvm.math3d.Vector3f;`). The
 "move class" fix carries the package and the used imports into the new file.
@@ -157,7 +183,7 @@ binary in `NLVM_LSP_BIN`.
 
 ### Release artifacts
 
-`v0.1.0-alpha.1` is the first prerelease. A `v*` tag builds:
+`v0.1.0-alpha.2` is the current prerelease. A `v*` tag builds:
 
 - `nlvm-lsp-x86_64-unknown-linux-gnu`
 - `nlvm-lsp-x86_64-apple-darwin`
@@ -169,7 +195,8 @@ binary in `NLVM_LSP_BIN`.
 
 On Unix, `chmod +x` a raw downloaded binary. The extension chmods its bundled
 binary on activation, so VSIX installs work even if the archive loses the
-executable bit.
+executable bit. If the repository has an `OVSX_TOKEN` secret, the release
+workflow also publishes each platform VSIX to Open VSX.
 
 Optional IntelliJ stub JAR:
 
@@ -254,23 +281,27 @@ Add `build/nlvm-api-stub.jar` as a library to the project and associate
 `*.nlvm` with the Java file type (Settings → Editor → File Types → Java).
 You get member completion from the jar. `bool` will be marked as an error;
 there is no way around that in Java, and it does not affect resolution of
-`sim.getCoaster().` and friends.
+`sim.getCoasterAt(0).` and friends.
 
 ## Testing
 
 ```sh
-cargo test -p nlvm-lsp          # 103 unit tests incl. a deterministic fuzz test
+cargo test -p nlvm-lsp          # 115 unit tests incl. a deterministic fuzz test
 node tests/lsp-smoke.mjs        # end-to-end LSP smoke test
 node tests/lsp-deep.mjs         # workspace, incremental sync, CRLF, hostile input, stress
 node tests/lsp-nav.mjs          # references, rename, highlights, folding, fixes, hierarchies
 node tests/lsp-types.mjs         # type errors, override rename, switch/width/suppress fixes
+node tests/lsp-settings.mjs      # typeChecking off/warnings and per-code ignore
+node tests/lsp-watch.mjs         # native file watching creates/removes classes
 node tests/lsp-large.mjs        # 251-file workspace indexing and request latency
 node tests/lsp-minimal.mjs      # client that advertises no optional capabilities
 node tests/bench.mjs            # latency
 ```
 
-CI runs formatting, clippy with `-D warnings`, the unit suite and all six
-integration suites on every push and pull request. Tagging `v*` builds the
+CI runs formatting, clippy with `-D warnings`, the unit suite and all eight
+integration suites on pushes/PRs (the macOS/Windows unit job runs only on tags
+or manually to conserve runner minutes). The checker corpus in `tests/corpus`
+is a false-positive regression suite; see its README for sources and licenses. Tagging `v*` builds the
 release binaries and the bundled VSIX.
 
 The unit suite covers the lexer, UTF-16 position mapping, the parser, name
@@ -305,6 +336,20 @@ syntaxes/, snippets/      VS Code assets
 tests/                    LSP integration tests and benchmark
 ```
 
+## Troubleshooting
+
+- **Server not found**: put `nlvm-lsp` on `PATH`, set `nl2.serverPath`, or
+  install a VSIX — each platform VSIX bundles its own binary.
+- **Logs**: VS Code → Output → *NoLimits 2 Scripting* shows server messages,
+  including indexing counts.
+- **Too noisy**: set `nl2.diagnostics.typeChecking` to `warnings`/`off`, or
+  ignore specific codes with `nl2.diagnostics.ignore`.
+- **Hints**: `nl2.diagnostics.tips` turns all performance hints off.
+- **Zed**: enable `"semantic_tokens": "combined"` for LSP colours; see
+  `editors/zed/README.md`.
+- **Alpha installs**: download the VSIX matching your platform, then
+  `code --install-extension <file>.vsix`.
+
 ## Limitations
 
 - Control-flow checking is conservative: a non-void method only needs one
@@ -325,6 +370,10 @@ tests/                    LSP integration tests and benchmark
   NLVM cleanly (`bool` is a `type_identifier`), so no grammar fork is needed.
 - The VS Code extension does not bundle the server binary; build it and put it
   on `PATH` or set `nl2.serverPath`.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
