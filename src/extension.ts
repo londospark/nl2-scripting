@@ -18,7 +18,17 @@ function serverCommand(context: ExtensionContext): string {
   }
   const exe = process.platform === "win32" ? "nlvm-lsp.exe" : "nlvm-lsp";
   const bundled = context.asAbsolutePath(path.join("bin", exe));
-  return fs.existsSync(bundled) ? bundled : "nlvm-lsp";
+  if (fs.existsSync(bundled)) {
+    try {
+      if (process.platform !== "win32") {
+        fs.chmodSync(bundled, 0o755);
+      }
+    } catch {
+      /* best effort: extraction may have kept a read-only mode */
+    }
+    return bundled;
+  }
+  return "nlvm-lsp";
 }
 
 function serverOptions(context: ExtensionContext): ServerOptions {

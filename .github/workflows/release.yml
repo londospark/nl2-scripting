@@ -3,7 +3,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
 
 permissions:
   contents: write
@@ -32,9 +31,10 @@ jobs:
             binary: nlvm-lsp.exe
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@v1
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p nlvm-lsp --target ${{ matrix.target }}
@@ -43,38 +43,58 @@ jobs:
         run: |
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "dist/${{ matrix.asset }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
+          if-no-files-found: error
 
   vsix:
+    needs: binaries
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            asset: nlvm-lsp-x86_64-unknown-linux-gnu
+          - target: darwin-x64
+            asset: nlvm-lsp-x86_64-apple-darwin
+          - target: darwin-arm64
+            asset: nlvm-lsp-aarch64-apple-darwin
+          - target: win32-x64
+            asset: nlvm-lsp-x86_64-pc-windows-msvc.exe
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
-      - run: cargo build --release -p nlvm-lsp
       - run: npm ci
-      - run: npm run package:bundled
-      - uses: actions/upload-artifact@v4
+      - run: npm run build
+      - uses: actions/download-artifact@v8
         with:
-          name: vsix
+          name: ${{ matrix.asset }}
+          path: dist
+      - name: Package platform VSIX
+        run: NLVM_LSP_BIN="dist/${{ matrix.asset }}" node tools/package-vsix.mjs --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vsix-${{ matrix.target }}
           path: "*.vsix"
+          if-no-files-found: error
 
   publish:
     needs: [binaries, vsix]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: dist/**
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: false

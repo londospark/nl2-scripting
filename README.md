@@ -147,8 +147,29 @@ Optional VS Code extension, with the current platform's server bundled:
 
 ```sh
 npm install
-npm run package:bundled                # nl2-scripting-1.0.0.vsix + bin/nlvm-lsp
+npm run package:bundled
+# builds nl2-scripting-<version>-<platform>.vsix with bin/nlvm-lsp
 ```
+
+Use `node tools/package-vsix.mjs --target darwin-arm64` (or `linux-x64`,
+`darwin-x64`, `win32-x64`) to package for another platform from a matching
+binary in `NLVM_LSP_BIN`.
+
+### Release artifacts
+
+`v1.0.0-alpha.1` is the first prerelease. A `v*` tag builds:
+
+- `nlvm-lsp-x86_64-unknown-linux-gnu`
+- `nlvm-lsp-x86_64-apple-darwin`
+- `nlvm-lsp-aarch64-apple-darwin`
+- `nlvm-lsp-x86_64-pc-windows-msvc.exe`
+- one `nl2-scripting-<version>-<target>.vsix` per platform (`linux-x64`,
+  `darwin-x64`, `darwin-arm64`, `win32-x64`), each with the matching server
+  binary bundled
+
+On Unix, `chmod +x` a raw downloaded binary. The extension chmods its bundled
+binary on activation, so VSIX installs work even if the archive loses the
+executable bit.
 
 Optional IntelliJ stub JAR:
 
